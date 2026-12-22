@@ -1,0 +1,157 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is(.dark *));
+
+:root {
+  --background: #E8E1D6;
+  --foreground: #1D1916;
+  --card: rgba(252, 249, 244, 0.62);
+  --card-foreground: #1D1916;
+  --popover: rgba(252, 249, 244, 0.92);
+  --popover-foreground: #1D1916;
+  --primary: #1D1916;
+  --primary-foreground: #F8F4EE;
+  --secondary: rgba(214, 204, 190, 0.45);
+  --secondary-foreground: #1D1916;
+  --muted: rgba(214, 204, 190, 0.35);
+  --muted-foreground: #5C534A;
+  --accent: rgba(196, 180, 162, 0.35);
+  --accent-foreground: #1D1916;
+  --destructive: #7A2E2A;
+  --destructive-foreground: #FBF9F5;
+  --border: rgba(94, 80, 66, 0.16);
+  --input: rgba(94, 80, 66, 0.22);
+  --ring: #1D1916;
+  --radius: 0.75rem;
+}
+
+@theme inline {
+  --font-serif: "Cormorant Garamond", Georgia, serif;
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 6px);
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    background-color: #E8E1D6;
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    background: linear-gradient(160deg, #EEE8DF 0%, #E2D9CB 45%, #E9E3D9 100%);
+    background-attachment: fixed;
+    color: var(--foreground);
+    overflow-x: hidden;
+  }
+
+  * {
+    border-color: var(--border);
+  }
+}
+
+.font-editorial {
+  font-family: var(--font-serif);
+}
+
+/* ── Refined Glassmorphism Surfaces ── */
+.glass-nav {
+  background: rgba(248, 244, 237, 0.56);
+  backdrop-filter: blur(22px) saturate(145%);
+  -webkit-backdrop-filter: blur(22px) saturate(145%);
+  border: 1px solid rgba(255, 255, 255, 0.62);
+  box-shadow:
+    0 8px 32px rgba(48, 38, 28, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.78);
+}
+
+.glass-stage {
+  background: linear-gradient(
+    145deg,
+    rgba(255, 253, 249, 0.62) 0%,
+    rgba(244, 238, 229, 0.42) 55%,
+    rgba(252, 249, 244, 0.54) 100%
+  );
+  backdrop-filter: blur(26px) saturate(140%);
+  -webkit-backdrop-filter: blur(26px) saturate(140%);
+  border: 1px solid rgba(255, 255, 255, 0.66);
+  box-shadow:
+    0 24px 64px rgba(56, 44, 32, 0.08),
+    0 2px 12px rgba(56, 44, 32, 0.03),
+    inset 0 1px 0 rgba(255, 255, 255, 0.85),
+    inset 0 -1px 0 rgba(120, 104, 88, 0.08);
+}
+
+.glass-panel {
+  background: linear-gradient(
+    150deg,
+    rgba(253, 250, 245, 0.64) 0%,
+    rgba(242, 235, 225, 0.44) 100%
+  );
+  backdrop-filter: blur(24px) saturate(135%);
+  -webkit-backdrop-filter: blur(24px) saturate(135%);
+  border: 1px solid rgba(255, 255, 255, 0.64);
+  box-shadow:
+    0 20px 52px rgba(54, 42, 30, 0.075),
+    inset 0 1px 0 rgba(255, 255, 255, 0.82);
+}
+
+.glass-chip {
+  background: rgba(255, 252, 247, 0.56);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(255, 255, 255, 0.7);
+  box-shadow:
+    0 4px 16px rgba(54, 42, 30, 0.04),
+    inset 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+
+/* Override ClothingRailHero internal opaque background so ambient light diffuses through */
+.rail-glass-transparent[data-slot="clothing-rail-hero"] {
+  background-color: transparent;
+}
+
+/* Ensure subtle warm glass feel on scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: rgba(232, 225, 214, 0.6);
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(128, 114, 98, 0.36);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 88, 74, 0.55);
+}
