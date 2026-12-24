@@ -1,9 +1,15 @@
 import * as React from "react";
-import { AlertCircle, ArrowLeft, CheckCircle2, Eye, EyeOff } from "lucide-react";
+import { AlertCircle, ArrowLeft, CheckCircle2, Clock, Eye, EyeOff } from "lucide-react";
 import { FashionDoodles } from "@/components/auth/FashionDoodles";
 import { TransitionLink, useClipReveal } from "@/components/transition/ClipRevealRouter";
 import { useAuth } from "@/context/AuthContext";
 import { cn } from "@/lib/utils";
+
+/**
+ * Toggle to `true` once backend Supabase authentication is ready to connect.
+ * Existing Supabase client & context remain safely isolated and untouched.
+ */
+const AUTH_BACKEND_ENABLED = false;
 
 interface AuthPageProps {
   initialMode: "login" | "signup";
@@ -18,20 +24,23 @@ export function AuthPage({ initialMode }: AuthPageProps) {
   const [submitting, setSubmitting] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [successMessage, setSuccessMessage] = React.useState<string | null>(null);
+  const [infoMessage, setInfoMessage] = React.useState<string | null>(null);
 
-  const { user, isConfigured, signIn, signUp, signOut } = useAuth();
+  const { user, signIn, signUp, signOut } = useAuth();
   const { navigateWithReveal } = useClipReveal();
 
   React.useEffect(() => {
     setMode(initialMode);
     setError(null);
     setSuccessMessage(null);
+    setInfoMessage(null);
   }, [initialMode]);
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setError(null);
     setSuccessMessage(null);
+    setInfoMessage(null);
 
     const trimmedEmail = email.trim();
     if (!trimmedEmail || !password) {
@@ -48,6 +57,11 @@ export function AuthPage({ initialMode }: AuthPageProps) {
     }
     if (password.length < 6) {
       setError("Password must be at least 6 characters.");
+      return;
+    }
+
+    if (!AUTH_BACKEND_ENABLED) {
+      setInfoMessage("Authentication coming soon.");
       return;
     }
 
@@ -180,29 +194,13 @@ export function AuthPage({ initialMode }: AuthPageProps) {
                 })}
               </div>
 
-              {!isConfigured && (
+              {infoMessage && (
                 <div
                   role="status"
-                  className="mt-5 flex items-start gap-2.5 rounded-2xl border border-foreground/12 bg-white/78 px-4 py-3 text-xs leading-relaxed text-muted-foreground"
+                  className="mt-5 flex items-center gap-2.5 rounded-2xl border border-foreground/15 bg-white/78 px-4 py-3 text-xs font-medium text-foreground"
                 >
-                  <AlertCircle className="mt-0.5 size-4 shrink-0 text-foreground/75" />
-                  <p>
-                    Supabase auth is wired but{" "}
-                    <code className="font-mono text-[10.5px] text-foreground">
-                      VITE_SUPABASE_URL
-                    </code>{" "}
-                    and{" "}
-                    <code className="font-mono text-[10.5px] text-foreground">
-                      VITE_SUPABASE_ANON_KEY
-                    </code>{" "}
-                    are not yet set in{" "}
-                    <code className="font-mono text-[10.5px] text-foreground">.env</code>.
-                    See{" "}
-                    <code className="font-mono text-[10.5px] text-foreground">
-                      .env.example
-                    </code>
-                    .
-                  </p>
+                  <Clock className="size-4 shrink-0 text-foreground/75" />
+                  <p>{infoMessage}</p>
                 </div>
               )}
 
@@ -342,6 +340,16 @@ export function AuthPage({ initialMode }: AuthPageProps) {
                   </>
                 )}
               </p>
+
+              <div className="mt-5 border-t border-foreground/10 pt-4 text-center">
+                <TransitionLink
+                  to="/dashboard"
+                  direction="expand"
+                  className="inline-flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-[0.18em] text-muted-foreground transition-colors hover:text-foreground"
+                >
+                  Preview Showroom Dashboard &rarr;
+                </TransitionLink>
+              </div>
             </>
           )}
         </div>

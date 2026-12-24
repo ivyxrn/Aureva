@@ -197,8 +197,23 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .doodle-float {
+  .doodle-float,
+  .styleboard-float {
     animation: none !important;
+  }
+}
+
+/* ── Subtle Independent Floating Motion for Style Board Pieces ── */
+.styleboard-float {
+  animation: styleboard-bob var(--sb-dur, 7s) ease-in-out var(--sb-delay, 0s) infinite;
+}
+
+@keyframes styleboard-bob {
+  0%, 100% {
+    transform: translate3d(0, 0px, 0);
+  }
+  50% {
+    transform: translate3d(0, -5px, 0);
   }
 }
 
