@@ -1,9 +1,10 @@
 import * as React from "react";
-import { Link, useLocation } from "react-router-dom";
+import { useLocation } from "react-router-dom";
 import { motion } from "framer-motion";
 import { ArrowDown, ArrowRight, Sparkles } from "lucide-react";
 import ClothingRailHero from "@/components/ui/product-rail-gallery";
 import { Reveal } from "@/components/motion/ScrollEffects";
+import { TransitionLink } from "@/components/transition/ClipRevealRouter";
 import { useAuth } from "@/context/AuthContext";
 import { RAIL_GARMENTS } from "@/data/rail";
 
@@ -190,19 +191,21 @@ export function HomePage() {
               </div>
             ) : (
               <div className="mt-8 flex flex-col items-center gap-3 sm:flex-row">
-                <Link
+                <TransitionLink
                   to="/login"
+                  direction="expand"
                   className="w-full min-w-[160px] rounded-full border border-foreground/25 bg-white/40 px-8 py-3.5 text-center text-[11px] font-medium uppercase tracking-[0.22em] text-foreground outline-none transition-colors hover:border-foreground hover:bg-white/65 focus-visible:ring-2 focus-visible:ring-ring sm:w-auto"
                 >
                   Log In
-                </Link>
-                <Link
+                </TransitionLink>
+                <TransitionLink
                   to="/signup"
+                  direction="expand"
                   className="group inline-flex w-full min-w-[160px] items-center justify-center gap-2 rounded-full bg-foreground px-8 py-3.5 text-[11px] font-medium uppercase tracking-[0.22em] text-primary-foreground shadow-[0_10px_28px_rgba(29,25,22,0.16)] outline-none transition-[transform,opacity] duration-300 hover:-translate-y-0.5 hover:opacity-92 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 sm:w-auto"
                 >
                   Sign Up
                   <ArrowRight className="size-3.5 stroke-[1.6] transition-transform duration-300 group-hover:translate-x-0.5" />
-                </Link>
+                </TransitionLink>
               </div>
             )}
           </div>

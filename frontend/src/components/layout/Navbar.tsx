@@ -1,7 +1,8 @@
 import * as React from "react";
-import { Link, useLocation, useNavigate } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { Menu, User, X } from "lucide-react";
 import { ScrollProgressHairline } from "@/components/motion/ScrollEffects";
+import { TransitionLink, useClipReveal } from "@/components/transition/ClipRevealRouter";
 import { useAuth } from "@/context/AuthContext";
 import { cn } from "@/lib/utils";
 
@@ -14,8 +15,8 @@ export function Navbar() {
   const [mobileOpen, setMobileOpen] = React.useState(false);
   const [activeId, setActiveId] = React.useState<string>("home");
   const { user, signOut } = useAuth();
+  const { navigateWithReveal } = useClipReveal();
   const location = useLocation();
-  const navigate = useNavigate();
 
   React.useEffect(() => {
     setMobileOpen(false);
@@ -59,7 +60,9 @@ export function Navbar() {
       setActiveId(id);
       return;
     }
-    navigate(id === "home" ? "/" : `/#${id}`);
+    navigateWithReveal(id === "home" ? "/" : `/#${id}`, null, {
+      direction: "collapse",
+    });
   };
 
   const userName =
@@ -133,18 +136,20 @@ export function Navbar() {
             </>
           ) : (
             <>
-              <Link
+              <TransitionLink
                 to="/login"
+                direction="expand"
                 className="whitespace-nowrap text-[11px] font-medium uppercase tracking-[0.18em] text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
               >
                 Log In
-              </Link>
-              <Link
+              </TransitionLink>
+              <TransitionLink
                 to="/signup"
+                direction="expand"
                 className="whitespace-nowrap rounded-full bg-foreground px-4 py-1.5 text-[10.5px] font-medium uppercase tracking-[0.18em] text-primary-foreground outline-none transition-opacity hover:opacity-88 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
               >
                 Sign Up
-              </Link>
+              </TransitionLink>
             </>
           )}
         </div>
@@ -205,18 +210,20 @@ export function Navbar() {
               </div>
             ) : (
               <>
-                <Link
+                <TransitionLink
                   to="/login"
+                  direction="expand"
                   className="flex-1 rounded-full border border-foreground/25 py-2.5 text-center text-[11px] font-medium uppercase tracking-[0.2em] text-foreground transition-colors hover:border-foreground"
                 >
                   Log In
-                </Link>
-                <Link
+                </TransitionLink>
+                <TransitionLink
                   to="/signup"
+                  direction="expand"
                   className="flex-1 rounded-full bg-foreground py-2.5 text-center text-[11px] font-medium uppercase tracking-[0.2em] text-primary-foreground transition-opacity hover:opacity-90"
                 >
                   Sign Up
-                </Link>
+                </TransitionLink>
               </>
             )}
           </div>

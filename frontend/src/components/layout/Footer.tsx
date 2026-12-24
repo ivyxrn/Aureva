@@ -1,4 +1,5 @@
 import { Link, useLocation, useNavigate } from "react-router-dom";
+import { TransitionLink } from "@/components/transition/ClipRevealRouter";
 
 export function Footer() {
   const location = useLocation();
@@ -47,18 +48,20 @@ export function Footer() {
           >
             About
           </button>
-          <Link
+          <TransitionLink
             to="/login"
+            direction="expand"
             className="text-[11px] font-medium uppercase tracking-[0.2em] text-muted-foreground transition-colors hover:text-foreground"
           >
             Log In
-          </Link>
-          <Link
+          </TransitionLink>
+          <TransitionLink
             to="/signup"
+            direction="expand"
             className="text-[11px] font-medium uppercase tracking-[0.2em] text-muted-foreground transition-colors hover:text-foreground"
           >
             Sign Up
-          </Link>
+          </TransitionLink>
         </nav>
 
         <p className="text-[11px] text-muted-foreground">

@@ -137,6 +137,71 @@
   background-color: transparent;
 }
 
+/* ── Frosted Glass Authentication Panel (Sketchbook Layer) ── */
+.glass-auth {
+  background: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0.28) 0%,
+    rgba(250, 246, 240, 0.16) 52%,
+    rgba(255, 253, 250, 0.24) 100%
+  );
+  backdrop-filter: blur(14px) saturate(160%);
+  -webkit-backdrop-filter: blur(14px) saturate(160%);
+  border: 1px solid rgba(255, 255, 255, 0.68);
+  box-shadow:
+    0 24px 68px rgba(29, 25, 22, 0.12),
+    0 4px 16px rgba(29, 25, 22, 0.05),
+    inset 0 1px 0 rgba(255, 255, 255, 0.88),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.28),
+    inset 0 0 32px rgba(255, 255, 255, 0.2);
+}
+
+/* ── Organic Hand-Drawn Doodle Floating Motion ── */
+.doodle-float {
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+  transform: translate3d(0, 0, 0) rotate(var(--doodle-rot, 0deg));
+}
+
+@keyframes doodle-float-a {
+  0%, 100% {
+    transform: translate3d(0px, 0px, 0) rotate(var(--doodle-rot, 0deg));
+  }
+  33% {
+    transform: translate3d(11px, -12px, 0) rotate(calc(var(--doodle-rot, 0deg) + 7deg));
+  }
+  66% {
+    transform: translate3d(-9px, -5px, 0) rotate(calc(var(--doodle-rot, 0deg) - 6deg));
+  }
+}
+
+@keyframes doodle-float-b {
+  0%, 100% {
+    transform: translate3d(0px, 0px, 0) rotate(var(--doodle-rot, 0deg));
+  }
+  38% {
+    transform: translate3d(-12px, 10px, 0) rotate(calc(var(--doodle-rot, 0deg) - 8deg));
+  }
+  72% {
+    transform: translate3d(9px, 6px, 0) rotate(calc(var(--doodle-rot, 0deg) + 6deg));
+  }
+}
+
+@keyframes doodle-float-c {
+  0%, 100% {
+    transform: translate3d(0px, 0px, 0) rotate(var(--doodle-rot, 0deg));
+  }
+  50% {
+    transform: translate3d(12px, 10px, 0) rotate(calc(var(--doodle-rot, 0deg) + 8deg));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .doodle-float {
+    animation: none !important;
+  }
+}
+
 /* Ensure subtle warm glass feel on scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
