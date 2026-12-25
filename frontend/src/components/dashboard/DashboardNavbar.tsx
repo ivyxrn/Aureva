@@ -13,7 +13,7 @@ const DASH_NAV_ITEMS = [
 interface DashboardNavbarProps {
   username: string;
   activeTab: string;
-  onTabChange: (tab: string) => void;
+  onTabChange: (tab: string, originEl?: HTMLElement | null) => void;
 }
 
 export function DashboardNavbar({
@@ -79,7 +79,7 @@ export function DashboardNavbar({
               <button
                 key={item.key}
                 type="button"
-                onClick={() => onTabChange(item.key)}
+                onClick={(e) => onTabChange(item.key, e.currentTarget)}
                 className={cn(
                   "group relative py-1 text-[13px] font-medium outline-none transition-colors",
                   isActive ? "text-[#1E1A16]" : "text-[#5A5147] hover:text-[#1E1A16]",
@@ -200,8 +200,8 @@ export function DashboardNavbar({
               <button
                 key={item.key}
                 type="button"
-                onClick={() => {
-                  onTabChange(item.key);
+                onClick={(e) => {
+                  onTabChange(item.key, e.currentTarget);
                   setMobileOpen(false);
                 }}
                 className={cn(

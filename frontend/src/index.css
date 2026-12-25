@@ -217,6 +217,34 @@
   }
 }
 
+/* ── Liquid Heart Wave Surface Motion ── */
+.liquid-heart-wave-active {
+  animation: liquid-heart-slosh 0.72s ease-in-out infinite;
+}
+
+.liquid-heart-wave-idle {
+  transform: translate3d(0, -3px, 0);
+  transition: transform 0.3s ease;
+}
+
+@keyframes liquid-heart-slosh {
+  0% {
+    transform: translate3d(-12px, 0px, 0);
+  }
+  50% {
+    transform: translate3d(0px, -1.2px, 0);
+  }
+  100% {
+    transform: translate3d(-24px, 0px, 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .liquid-heart-wave-active {
+    animation: none !important;
+  }
+}
+
 /* Ensure subtle warm glass feel on scrollbars */
 ::-webkit-scrollbar {
   width: 6px;

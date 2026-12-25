@@ -1,10 +1,14 @@
 import * as React from "react";
 
+export type RubyOrbState = "idle" | "listening" | "responding";
+
 interface RubyOrbProps {
   size?: number;
   className?: string;
   onClick?: () => void;
   ariaLabel?: string;
+  state?: RubyOrbState;
+  interactive?: boolean;
 }
 
 interface WaveLayer {
@@ -87,16 +91,27 @@ const WAVE_LAYERS: WaveLayer[] = [
  * Renders continuously flowing multi-layered pearlescent silk waves
  * on a high-DPI HTML5 canvas nested inside a translucent glass sphere.
  */
-export function RubyOrb({
-  size = 64,
-  className = "",
-  onClick,
-  ariaLabel = "Ruby AI stylist orb",
-}: RubyOrbProps) {
-  const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
-  const hoverRef = React.useRef(false);
-  const boostRef = React.useRef(0);
-  const [hovered, setHovered] = React.useState(false);
+export const RubyOrb = React.forwardRef<HTMLButtonElement, RubyOrbProps>(
+  function RubyOrb(
+    {
+      size = 64,
+      className = "",
+      onClick,
+      ariaLabel = "Ruby AI stylist orb",
+      state = "idle",
+      interactive = true,
+    },
+    ref,
+  ) {
+    const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
+    const hoverRef = React.useRef(false);
+    const stateRef = React.useRef<RubyOrbState>(state);
+    const boostRef = React.useRef(0);
+    const [hovered, setHovered] = React.useState(false);
+
+    React.useEffect(() => {
+      stateRef.current = state;
+    }, [state]);
 
   React.useEffect(() => {
     const canvas = canvasRef.current;
@@ -281,9 +296,15 @@ export function RubyOrb({
     const loop = (now: number) => {
       const dt = last ? Math.min(0.05, (now - last) / 1000) : 1 / 60;
       last = now;
-      const targetBoost = hoverRef.current ? 1 : 0;
-      boostRef.current += (targetBoost - boostRef.current) * Math.min(1, dt * 5);
-      t += dt * (1.0 + boostRef.current * 0.85);
+      const stateBoost =
+        stateRef.current === "responding"
+          ? 1.15
+          : stateRef.current === "listening"
+            ? 0.72
+            : 0;
+      const targetBoost = Math.max(hoverRef.current ? 0.9 : 0, stateBoost);
+      boostRef.current += (targetBoost - boostRef.current) * Math.min(1, dt * 4.5);
+      t += dt * (1.0 + boostRef.current * 0.92);
       drawFrame(t, boostRef.current);
       raf = requestAnimationFrame(loop);
     };
@@ -292,8 +313,73 @@ export function RubyOrb({
     return () => cancelAnimationFrame(raf);
   }, [size]);
 
+  const isListening = state === "listening";
+  const isResponding = state === "responding";
+
+  const visualContent = (
+    <>
+      {/* Outer luminous iridescent aura */}
+      <span
+        aria-hidden="true"
+        className={`pointer-events-none absolute -inset-2.5 rounded-full blur-xl transition-opacity duration-500 ${
+          hovered || isListening || isResponding ? "opacity-95" : "opacity-65"
+        }`}
+        style={{
+          background: isListening
+            ? "radial-gradient(circle, rgba(132,216,255,0.62) 0%, rgba(164,132,255,0.44) 44%, rgba(255,158,208,0.28) 72%, transparent 82%)"
+            : "radial-gradient(circle, rgba(186,146,255,0.5) 0%, rgba(255,158,208,0.34) 40%, rgba(132,216,255,0.28) 68%, transparent 80%)",
+        }}
+      />
+
+      {/* Soft listening pulse ring */}
+      {(isListening || isResponding) && (
+        <span
+          aria-hidden="true"
+          className={`pointer-events-none absolute -inset-1.5 rounded-full border ${
+            isListening
+              ? "animate-ping border-[#8AD2FF]/55 [animation-duration:1.9s]"
+              : "animate-pulse border-[#C7A6FF]/55"
+          }`}
+        />
+      )}
+
+      {/* Soft contact shadow */}
+      <span
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 rounded-full shadow-[0_8px_24px_rgba(128,96,196,0.26),0_2px_8px_rgba(40,32,28,0.12),inset_0_1px_1px_rgba(255,255,255,0.92)]"
+      />
+
+      {/* Live wave canvas */}
+      <canvas
+        ref={canvasRef}
+        className="relative size-full rounded-full"
+        style={{ width: size, height: size }}
+      />
+
+      {/* Subtle glass rim ring */}
+      <span
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 rounded-full border border-white/80"
+      />
+    </>
+  );
+
+  if (!interactive) {
+    return (
+      <div
+        role="img"
+        aria-label={ariaLabel}
+        style={{ width: size, height: size }}
+        className={`relative inline-flex shrink-0 items-center justify-center rounded-full ${className}`}
+      >
+        {visualContent}
+      </div>
+    );
+  }
+
   return (
     <button
+      ref={ref}
       type="button"
       onClick={onClick}
       aria-label={ariaLabel}
@@ -316,34 +402,8 @@ export function RubyOrb({
       style={{ width: size, height: size }}
       className={`group relative inline-flex shrink-0 cursor-pointer items-center justify-center rounded-full outline-none transition-transform duration-500 ease-out focus-visible:ring-2 focus-visible:ring-foreground/40 focus-visible:ring-offset-2 ${hovered ? "scale-[1.08]" : "scale-100"} ${className}`}
     >
-      {/* Outer luminous iridescent aura */}
-      <span
-        aria-hidden="true"
-        className={`pointer-events-none absolute -inset-2.5 rounded-full blur-xl transition-opacity duration-500 ${hovered ? "opacity-95" : "opacity-65"}`}
-        style={{
-          background:
-            "radial-gradient(circle, rgba(186,146,255,0.5) 0%, rgba(255,158,208,0.34) 40%, rgba(132,216,255,0.28) 68%, transparent 80%)",
-        }}
-      />
-
-      {/* Soft contact shadow */}
-      <span
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0 rounded-full shadow-[0_8px_24px_rgba(128,96,196,0.26),0_2px_8px_rgba(40,32,28,0.12),inset_0_1px_1px_rgba(255,255,255,0.92)]"
-      />
-
-      {/* Live wave canvas */}
-      <canvas
-        ref={canvasRef}
-        className="relative size-full rounded-full"
-        style={{ width: size, height: size }}
-      />
-
-      {/* Subtle glass rim ring */}
-      <span
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0 rounded-full border border-white/80"
-      />
+      {visualContent}
     </button>
   );
-}
+  },
+);
