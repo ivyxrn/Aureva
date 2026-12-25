@@ -7,13 +7,23 @@ import { StudioBackdrop } from "@/components/dashboard/StudioBackdrop";
 import { StyleBoard } from "@/components/dashboard/StyleBoard";
 import { WeatherCard } from "@/components/dashboard/WeatherCard";
 import { useClipReveal } from "@/components/transition/ClipRevealRouter";
+import { useAuth } from "@/context/AuthContext";
+import { getUserDisplayName } from "@/lib/authDisplay";
 
 export function DashboardPage() {
   const [rubyOpen, setRubyOpen] = React.useState(false);
   const orbRef = React.useRef<HTMLButtonElement | null>(null);
   const { navigateWithReveal } = useClipReveal();
+  const { user } = useAuth();
 
-  const username = "Ivy";
+  const username = getUserDisplayName(user);
+
+  // Clear any user-specific overlay state on logout.
+  React.useEffect(() => {
+    if (!user) {
+      setRubyOpen(false);
+    }
+  }, [user]);
 
   const handleTabChange = (tab: string, originEl?: HTMLElement | null) => {
     if (tab === "wardrobe") {

@@ -29,6 +29,8 @@ interface ClipRevealContextValue {
     originEl?: HTMLElement | null,
     options?: NavigateOptions & { direction?: "expand" | "collapse" },
   ) => void;
+  /** Immediately switches routes without a clip-reveal overlay (used on logout / auth guards). */
+  navigateImmediate: (to: string, options?: NavigateOptions) => void;
   isTransitioning: boolean;
 }
 
@@ -102,19 +104,62 @@ export function ClipRevealProvider({ children }: ClipRevealProviderProps) {
     origin: ClipOrigin;
     direction?: "expand" | "collapse";
   } | null>(null);
+  const bypassNextRef = React.useRef(false);
   const isBusyRef = React.useRef(false);
   const transitionIdRef = React.useRef(0);
+  const fallbackTimerRef = React.useRef<number | null>(null);
 
-  // Sync displayed location & trigger clip-reveal on any pathname change
-  // (including clicks via TransitionLink AND browser Back/Forward navigation).
+  const clearFallbackTimer = React.useCallback(() => {
+    if (fallbackTimerRef.current) {
+      window.clearTimeout(fallbackTimerRef.current);
+      fallbackTimerRef.current = null;
+    }
+  }, []);
+
+  const finishTransition = React.useCallback(
+    (id: number, target: Location) => {
+      if (id !== transitionIdRef.current) return;
+      clearFallbackTimer();
+      setDisplayedLocation(target);
+      setTransition(null);
+      isBusyRef.current = false;
+      document.body.style.overflow = "";
+      if (!target.hash) {
+        window.scrollTo({ top: 0, behavior: "instant" });
+      }
+    },
+    [clearFallbackTimer],
+  );
+
+  // Sync displayed location & trigger clip-reveal on pathname changes,
+  // bypassing animation cleanly for auth redirects / logout.
   React.useEffect(() => {
+    const locState = location.state as { skipReveal?: boolean } | null;
+    const shouldSkip = Boolean(bypassNextRef.current || locState?.skipReveal);
+
     if (location.pathname === displayedLocation.pathname) {
-      // Hash-only or search-only update on same route — update silently.
+      bypassNextRef.current = false;
       if (
         location.hash !== displayedLocation.hash ||
-        location.search !== displayedLocation.search
+        location.search !== displayedLocation.search ||
+        location.key !== displayedLocation.key
       ) {
         setDisplayedLocation(location);
+      }
+      return;
+    }
+
+    if (shouldSkip) {
+      bypassNextRef.current = false;
+      pendingOrigin.current = null;
+      clearFallbackTimer();
+      transitionIdRef.current += 1;
+      isBusyRef.current = false;
+      setTransition(null);
+      setDisplayedLocation(location);
+      document.body.style.overflow = "";
+      if (!location.hash) {
+        window.scrollTo({ top: 0, behavior: "instant" });
       }
       return;
     }
@@ -125,35 +170,53 @@ export function ClipRevealProvider({ children }: ClipRevealProviderProps) {
     const direction =
       saved?.direction ?? inferDirection(displayedLocation.pathname, location.pathname);
 
+    clearFallbackTimer();
     isBusyRef.current = true;
     transitionIdRef.current += 1;
+    const activeId = transitionIdRef.current;
     setTransition({
       from: displayedLocation,
       to: location,
       origin,
       direction,
-      id: transitionIdRef.current,
+      id: activeId,
     });
 
-    // Lock page scroll briefly during the transition to avoid jumps
+    // Safety fallback so a transition can never freeze navigation if onAnimationComplete is skipped.
+    fallbackTimerRef.current = window.setTimeout(
+      () => finishTransition(activeId, location),
+      (prefersReduced ? REDUCED_DURATION : TRANSITION_DURATION) * 1000 + 220,
+    );
+
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     return () => {
       document.body.style.overflow = prevOverflow;
     };
-  }, [location, displayedLocation]);
+  }, [location, displayedLocation, prefersReduced, clearFallbackTimer, finishTransition]);
 
-  const finishTransition = React.useCallback((id: number, target: Location) => {
-    if (id !== transitionIdRef.current) return;
-    setDisplayedLocation(target);
-    setTransition(null);
-    isBusyRef.current = false;
-    document.body.style.overflow = "";
-    // Reset scroll cleanly when arriving at a fresh page without hash
-    if (!target.hash) {
-      window.scrollTo({ top: 0, behavior: "instant" });
-    }
-  }, []);
+  React.useEffect(() => {
+    return () => clearFallbackTimer();
+  }, [clearFallbackTimer]);
+
+  const navigateImmediate = React.useCallback(
+    (to: string, options?: NavigateOptions) => {
+      bypassNextRef.current = true;
+      pendingOrigin.current = null;
+      clearFallbackTimer();
+      transitionIdRef.current += 1;
+      isBusyRef.current = false;
+      setTransition(null);
+      document.body.style.overflow = "";
+      const existingState =
+        options?.state && typeof options.state === "object" ? options.state : {};
+      navigate(to, {
+        ...options,
+        state: { ...existingState, skipReveal: true },
+      });
+    },
+    [navigate, clearFallbackTimer],
+  );
 
   const navigateWithReveal = React.useCallback(
     (
@@ -183,9 +246,10 @@ export function ClipRevealProvider({ children }: ClipRevealProviderProps) {
   const contextValue = React.useMemo<ClipRevealContextValue>(
     () => ({
       navigateWithReveal,
+      navigateImmediate,
       isTransitioning: transition !== null,
     }),
-    [navigateWithReveal, transition],
+    [navigateWithReveal, navigateImmediate, transition],
   );
 
   const startClip = transition ? toInsetClip(transition.origin, 24) : FULL_CLIP;

@@ -15,8 +15,15 @@ export function Navbar() {
   const [mobileOpen, setMobileOpen] = React.useState(false);
   const [activeId, setActiveId] = React.useState<string>("home");
   const { user, signOut } = useAuth();
-  const { navigateWithReveal } = useClipReveal();
+  const { navigateWithReveal, navigateImmediate } = useClipReveal();
   const location = useLocation();
+
+  const handleSignOut = async () => {
+    const result = await signOut();
+    if (!result.error) {
+      navigateImmediate("/login", { replace: true });
+    }
+  };
 
   React.useEffect(() => {
     setMobileOpen(false);
@@ -122,13 +129,17 @@ export function Navbar() {
         <div className="hidden items-center gap-4 sm:flex">
           {user ? (
             <>
-              <span className="inline-flex items-center gap-1.5 text-[11px] uppercase tracking-[0.18em] text-foreground">
+              <TransitionLink
+                to="/dashboard"
+                direction="expand"
+                className="inline-flex items-center gap-1.5 text-[11px] uppercase tracking-[0.18em] text-foreground transition-opacity hover:opacity-75"
+              >
                 <User className="size-3.5 stroke-[1.5]" />
                 {userName}
-              </span>
+              </TransitionLink>
               <button
                 type="button"
-                onClick={() => void signOut()}
+                onClick={() => void handleSignOut()}
                 className="text-[11px] font-medium uppercase tracking-[0.18em] text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
               >
                 Sign Out
@@ -197,12 +208,16 @@ export function Navbar() {
           <div className="mt-4 flex items-center gap-3 border-t border-border/70 pt-4">
             {user ? (
               <div className="flex w-full items-center justify-between">
-                <span className="text-xs uppercase tracking-[0.16em] text-foreground">
-                  {userName}
-                </span>
+                <TransitionLink
+                  to="/dashboard"
+                  direction="expand"
+                  className="text-xs uppercase tracking-[0.16em] text-foreground underline underline-offset-4"
+                >
+                  Studio ({userName})
+                </TransitionLink>
                 <button
                   type="button"
-                  onClick={() => void signOut()}
+                  onClick={() => void handleSignOut()}
                   className="text-xs uppercase tracking-[0.16em] text-muted-foreground underline underline-offset-4"
                 >
                   Sign Out

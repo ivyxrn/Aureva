@@ -18,6 +18,13 @@ import { WardrobeDetailModal } from "@/components/wardrobe/WardrobeDetailModal";
 import { WardrobeCategoryIcon } from "@/components/wardrobe/WardrobeIcons";
 import { WardrobeProductCard } from "@/components/wardrobe/WardrobeProductCard";
 import { useClipReveal } from "@/components/transition/ClipRevealRouter";
+import { useAuth } from "@/context/AuthContext";
+import { getUserDisplayName } from "@/lib/authDisplay";
+import {
+  addUserFavorite,
+  fetchUserFavorites,
+  removeUserFavorite,
+} from "@/lib/favoritesService";
 import {
   GARMENT_CATEGORY_COUNT,
   WARDROBE_CATEGORIES,
@@ -230,16 +237,57 @@ export function WardrobePage() {
   const [filtersOpen, setFiltersOpen] = React.useState(false);
   const [viewMode, setViewMode] = React.useState<"overview" | "grid">("overview");
   const [favourites, setFavourites] = React.useState<Set<string>>(() => new Set());
+  const [favsLoading, setFavsLoading] = React.useState(false);
+  const [favsError, setFavsError] = React.useState<string | null>(null);
   const [activeItem, setActiveItem] = React.useState<WardrobeItem | null>(null);
   const [addNoticeOpen, setAddNoticeOpen] = React.useState(false);
   const [pendingDeletes, setPendingDeletes] = React.useState<PendingDelete[]>([]);
   const deleteTimersRef = React.useRef<
     Map<string, { showTimer?: number; expireTimer?: number }>
   >(new Map());
+  const inFlightFavsRef = React.useRef<Set<string>>(new Set());
+  const favouritesRef = React.useRef<Set<string>>(favourites);
+  const favErrorTimerRef = React.useRef<number | null>(null);
 
-  const username = "Ivy";
+  React.useEffect(() => {
+    favouritesRef.current = favourites;
+  }, [favourites]);
 
-  // Clean up all pending show/expiry timers on unmount
+  const { user } = useAuth();
+  const userId = user?.id ?? null;
+  const username = getUserDisplayName(user);
+
+  // Load authenticated user's persisted favourites from Supabase and clear
+  // any previous user's in-memory state immediately on logout or account switch.
+  React.useEffect(() => {
+    inFlightFavsRef.current.clear();
+    if (!userId) {
+      setFavourites(new Set());
+      setFavsLoading(false);
+      setFavsError(null);
+      setActiveItem(null);
+      setPendingDeletes([]);
+      return;
+    }
+
+    let cancelled = false;
+    setFavourites(new Set());
+    setFavsLoading(true);
+    setFavsError(null);
+
+    void fetchUserFavorites(userId).then(({ ids, error }) => {
+      if (cancelled) return;
+      setFavourites(ids);
+      setFavsError(error);
+      setFavsLoading(false);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [userId]);
+
+  // Clean up all pending timers on unmount
   React.useEffect(() => {
     const timersMap = deleteTimersRef.current;
     return () => {
@@ -248,7 +296,18 @@ export function WardrobePage() {
         if (expireTimer) window.clearTimeout(expireTimer);
       });
       timersMap.clear();
+      if (favErrorTimerRef.current) window.clearTimeout(favErrorTimerRef.current);
     };
+  }, []);
+
+  const showTransientFavError = React.useCallback((message: string, persistent = false) => {
+    setFavsError(message);
+    if (favErrorTimerRef.current) window.clearTimeout(favErrorTimerRef.current);
+    if (!persistent) {
+      favErrorTimerRef.current = window.setTimeout(() => {
+        setFavsError(null);
+      }, 5000);
+    }
   }, []);
 
   const handleTabChange = (tab: string, originEl?: HTMLElement | null) => {
@@ -257,30 +316,66 @@ export function WardrobePage() {
     }
   };
 
-  const toggleFavourite = React.useCallback((id: string) => {
-    setFavourites((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  }, []);
+  const toggleFavourite = React.useCallback(
+    (id: string) => {
+      if (!userId) return;
+      // Prevent conflicting duplicate requests during rapid clicks on the same item.
+      if (inFlightFavsRef.current.has(id)) return;
+      inFlightFavsRef.current.add(id);
 
-  const finalizeDelete = React.useCallback((id: string) => {
-    const timers = deleteTimersRef.current.get(id);
-    if (timers?.showTimer) window.clearTimeout(timers.showTimer);
-    if (timers?.expireTimer) window.clearTimeout(timers.expireTimer);
-    deleteTimersRef.current.delete(id);
+      const shouldAdd = !favouritesRef.current.has(id);
+      setFavourites((prev) => {
+        const next = new Set(prev);
+        if (shouldAdd) next.add(id);
+        else next.delete(id);
+        return next;
+      });
 
-    setPendingDeletes((prev) => prev.filter((p) => p.id !== id));
-    setItems((prev) => prev.filter((i) => i.id !== id));
-    setFavourites((prev) => {
-      if (!prev.has(id)) return prev;
-      const next = new Set(prev);
-      next.delete(id);
-      return next;
-    });
-  }, []);
+      const op = shouldAdd
+        ? addUserFavorite(userId, id)
+        : removeUserFavorite(userId, id);
+
+      void op.then((result) => {
+        inFlightFavsRef.current.delete(id);
+        if (result.error) {
+          // Roll back optimistic state cleanly if Supabase rejects the write.
+          setFavourites((prev) => {
+            const next = new Set(prev);
+            if (shouldAdd) next.delete(id);
+            else next.add(id);
+            return next;
+          });
+          showTransientFavError(result.error, Boolean(result.tableMissing));
+        }
+      });
+    },
+    [userId, showTransientFavError],
+  );
+
+  const finalizeDelete = React.useCallback(
+    (id: string) => {
+      const timers = deleteTimersRef.current.get(id);
+      if (timers?.showTimer) window.clearTimeout(timers.showTimer);
+      if (timers?.expireTimer) window.clearTimeout(timers.expireTimer);
+      deleteTimersRef.current.delete(id);
+
+      const wasFavourite = favouritesRef.current.has(id);
+      setPendingDeletes((prev) => prev.filter((p) => p.id !== id));
+      setItems((prev) => prev.filter((i) => i.id !== id));
+      setFavourites((prev) => {
+        if (!prev.has(id)) return prev;
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+
+      // Clean up persisted favourite once the 5-second undo window expires.
+      if (userId && wasFavourite) {
+        void removeUserFavorite(userId, id);
+      }
+    },
+    [userId],
+  );
 
   const handleDeleteItem = React.useCallback(
     (target: WardrobeItem) => {
@@ -490,7 +585,7 @@ export function WardrobePage() {
             >
               <LiquidHeart filled={liveFavouriteCount > 0} size={17} />
               <span className="mt-1.5 font-editorial text-[26px] font-medium leading-none text-[#1E1A16]">
-                {liveFavouriteCount}
+                {favsLoading ? "–" : liveFavouriteCount}
               </span>
               <span className="mt-1 text-[10.5px] text-[#665C51]">
                 Favourites
@@ -724,6 +819,29 @@ export function WardrobePage() {
                     </button>
                   )}
                 </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          {/* Subtle Inline Favourites Sync Notice (e.g. missing migration or network error) */}
+          <AnimatePresence>
+            {favsError && (
+              <motion.div
+                role="alert"
+                initial={{ opacity: 0, y: -6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                className="mt-3 flex items-start justify-between gap-3 rounded-2xl border border-[#7A2E2A]/25 bg-[#FAF1EE]/88 px-4 py-2.5 text-xs leading-relaxed text-[#7A2E2A] backdrop-blur-md"
+              >
+                <p>{favsError}</p>
+                <button
+                  type="button"
+                  onClick={() => setFavsError(null)}
+                  aria-label="Dismiss favourites notice"
+                  className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full hover:bg-[#7A2E2A]/10"
+                >
+                  <X className="size-3.5" />
+                </button>
               </motion.div>
             )}
           </AnimatePresence>

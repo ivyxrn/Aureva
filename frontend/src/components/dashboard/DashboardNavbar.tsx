@@ -1,6 +1,7 @@
 import * as React from "react";
-import { Bell, ChevronDown, Menu, X } from "lucide-react";
-import { TransitionLink } from "@/components/transition/ClipRevealRouter";
+import { Bell, ChevronDown, LogOut, Menu, X } from "lucide-react";
+import { TransitionLink, useClipReveal } from "@/components/transition/ClipRevealRouter";
+import { useAuth } from "@/context/AuthContext";
 import { cn } from "@/lib/utils";
 
 const DASH_NAV_ITEMS = [
@@ -24,7 +25,27 @@ export function DashboardNavbar({
   const [mobileOpen, setMobileOpen] = React.useState(false);
   const [profileOpen, setProfileOpen] = React.useState(false);
   const [notifNote, setNotifNote] = React.useState(false);
+  const [signingOut, setSigningOut] = React.useState(false);
+  const [signOutError, setSignOutError] = React.useState<string | null>(null);
   const menuRef = React.useRef<HTMLDivElement | null>(null);
+  const { user, signOut } = useAuth();
+  const { navigateImmediate } = useClipReveal();
+
+  const handleSignOut = async () => {
+    if (signingOut) return;
+    setSigningOut(true);
+    setSignOutError(null);
+    setProfileOpen(false);
+    setMobileOpen(false);
+    const result = await signOut();
+    if (result.error) {
+      setSignOutError(result.error);
+      setSigningOut(false);
+      return;
+    }
+    navigateImmediate("/login", { replace: true });
+    setSigningOut(false);
+  };
 
   React.useEffect(() => {
     const onOutside = (e: MouseEvent) => {
@@ -156,10 +177,12 @@ export function DashboardNavbar({
           )}
 
           {profileOpen && (
-            <div className="absolute right-0 top-12 w-52 overflow-hidden rounded-2xl border border-white/80 bg-[#FBF8F3]/95 p-1.5 text-xs shadow-[0_14px_38px_rgba(32,26,20,0.12)] backdrop-blur-xl">
+            <div className="absolute right-0 top-12 w-56 overflow-hidden rounded-2xl border border-white/80 bg-[#FBF8F3]/95 p-1.5 text-xs shadow-[0_14px_38px_rgba(32,26,20,0.12)] backdrop-blur-xl">
               <div className="border-b border-[#1E1A16]/10 px-3 py-2">
                 <p className="font-medium text-[#1E1A16]">{username}</p>
-                <p className="text-[11px] text-[#6B6156]">Preview profile</p>
+                <p className="truncate text-[11px] text-[#6B6156]">
+                  {user?.email ?? "Signed in"}
+                </p>
               </div>
               <TransitionLink
                 to="/"
@@ -168,13 +191,15 @@ export function DashboardNavbar({
               >
                 Back to Landing Page
               </TransitionLink>
-              <TransitionLink
-                to="/login"
-                direction="expand"
-                className="block rounded-xl px-3 py-2 text-[#1E1A16] transition-colors hover:bg-[#1E1A16]/6"
+              <button
+                type="button"
+                disabled={signingOut}
+                onClick={() => void handleSignOut()}
+                className="flex w-full cursor-pointer items-center gap-2 rounded-xl px-3 py-2 text-left text-[#7A2E2A] transition-colors hover:bg-[#7A2E2A]/8 disabled:opacity-50"
               >
-                Login / Sign Up
-              </TransitionLink>
+                <LogOut className="size-3.5 stroke-[1.75]" />
+                {signingOut ? "Signing out..." : "Sign Out"}
+              </button>
             </div>
           )}
         </div>
@@ -213,7 +238,25 @@ export function DashboardNavbar({
               </button>
             ),
           )}
+          <button
+            type="button"
+            disabled={signingOut}
+            onClick={() => void handleSignOut()}
+            className="flex items-center gap-2 py-3 text-left text-sm font-medium text-[#7A2E2A] disabled:opacity-50"
+          >
+            <LogOut className="size-4 stroke-[1.7]" />
+            {signingOut ? "Signing out..." : "Sign Out"}
+          </button>
         </nav>
+      )}
+
+      {signOutError && (
+        <div
+          role="alert"
+          className="mx-auto mt-2 max-w-[1420px] rounded-2xl border border-destructive/30 bg-[#FAF1EE]/95 px-4 py-2 text-xs text-[#7A2E2A] shadow-sm backdrop-blur-md"
+        >
+          {signOutError}
+        </div>
       )}
     </header>
   );
