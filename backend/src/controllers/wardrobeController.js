@@ -1,5 +1,9 @@
 import crypto from "crypto";
 import { createUserSupabaseClient } from "../config/supabase.js";
+import {
+  standardizeGarmentImage,
+  validateImageSignature,
+} from "../utils/imageStandardizer.js";
 
 const BUCKET_NAME = "wardrobe-images";
 const SIGNED_URL_TTL_SECONDS = 3600;
@@ -132,7 +136,6 @@ export async function createWardrobeItem(req, res) {
 
   try {
     const originalFile = req.files?.image?.[0];
-    const thumbnailFile = req.files?.thumbnail?.[0] ?? null;
 
     if (!originalFile) {
       return res.status(400).json({ error: "Garment image file is required." });
@@ -147,14 +150,30 @@ export async function createWardrobeItem(req, res) {
       return res.status(400).json({ error: "Valid garment category is required." });
     }
 
+    try {
+      await validateImageSignature(originalFile.buffer);
+    } catch (valErr) {
+      return res.status(400).json({
+        error:
+          valErr instanceof Error
+            ? valErr.message
+            : "Invalid or corrupted image file.",
+      });
+    }
+
+    const standardized = await standardizeGarmentImage(
+      originalFile.buffer,
+      rawCategory,
+    );
+
     const itemId = crypto.randomUUID();
-    const origExt = getExtensionFromMime(originalFile.mimetype);
-    const imagePath = `${req.user.id}/wardrobe/${itemId}/original.${origExt}`;
+    const imagePath = `${req.user.id}/wardrobe/${itemId}/original.webp`;
+    const thumbnailPath = `${req.user.id}/wardrobe/${itemId}/thumbnail.webp`;
 
     const { error: origUploadErr } = await client.storage
       .from(BUCKET_NAME)
-      .upload(imagePath, originalFile.buffer, {
-        contentType: originalFile.mimetype,
+      .upload(imagePath, standardized.originalWebp, {
+        contentType: "image/webp",
         upsert: false,
       });
 
@@ -166,27 +185,24 @@ export async function createWardrobeItem(req, res) {
     }
     uploadedPaths.push(imagePath);
 
-    let thumbnailPath = null;
-    if (thumbnailFile) {
-      const thumbExt = getExtensionFromMime(thumbnailFile.mimetype);
-      thumbnailPath = `${req.user.id}/wardrobe/${itemId}/thumbnail.${thumbExt}`;
-      const { error: thumbUploadErr } = await client.storage
-        .from(BUCKET_NAME)
-        .upload(thumbnailPath, thumbnailFile.buffer, {
-          contentType: thumbnailFile.mimetype,
-          upsert: false,
-        });
+    const { error: thumbUploadErr } = await client.storage
+      .from(BUCKET_NAME)
+      .upload(thumbnailPath, standardized.thumbnailWebp, {
+        contentType: "image/webp",
+        upsert: false,
+      });
 
-      if (thumbUploadErr) {
-        console.error("Thumbnail upload error:", thumbUploadErr);
-        // Clean up original before returning error
-        await client.storage.from(BUCKET_NAME).remove(uploadedPaths);
-        return res.status(502).json({
-          error: "Unable to upload garment thumbnail. Please try again.",
-        });
-      }
-      uploadedPaths.push(thumbnailPath);
+    if (thumbUploadErr) {
+      console.error("Thumbnail upload error:", thumbUploadErr);
+      await client.storage.from(BUCKET_NAME).remove(uploadedPaths);
+      return res.status(502).json({
+        error: "Unable to upload garment thumbnail. Please try again.",
+      });
     }
+    uploadedPaths.push(thumbnailPath);
+
+    const processingStatus =
+      req.body?.processing_status === "original" ? "original" : "processed";
 
     const record = {
       id: itemId,
@@ -204,14 +220,31 @@ export async function createWardrobeItem(req, res) {
       notes: cleanOptionalText(req.body?.notes),
       image_path: imagePath,
       thumbnail_path: thumbnailPath,
-      image_mime_type: originalFile.mimetype || "image/webp",
+      image_mime_type: "image/webp",
+      processing_status: processingStatus,
     };
 
-    const { data: inserted, error: insertError } = await client
+    let { data: inserted, error: insertError } = await client
       .from("wardrobe_items")
       .insert(record)
       .select("*")
       .single();
+
+    // Backwards-compatible retry if processing_status column hasn't been added yet
+    if (
+      insertError &&
+      String(insertError.message || "")
+        .toLowerCase()
+        .includes("processing_status")
+    ) {
+      const { processing_status: _ignored, ...fallbackRecord } = record;
+      void _ignored;
+      ({ data: inserted, error: insertError } = await client
+        .from("wardrobe_items")
+        .insert(fallbackRecord)
+        .select("*")
+        .single());
+    }
 
     if (insertError) {
       console.error("Database insert error:", insertError);

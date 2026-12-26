@@ -2,12 +2,16 @@ import * as React from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import {
   AlertCircle,
+  AlertTriangle,
   Camera,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Eye,
   Loader2,
   RefreshCw,
+  Sparkles,
   Trash2,
   Upload,
   X,
@@ -26,15 +30,44 @@ import {
   type WardrobeItem,
 } from "@/data/wardrobeItems";
 import { uploadWardrobeItemApi, type ApiWardrobeItem } from "@/lib/api";
-import { processGarmentImage, validateImageFile } from "@/lib/imageProcessor";
+import {
+  extractGarmentCutout,
+  type CutoutQualityReport,
+  type PhotoProcessingMode,
+} from "@/lib/garmentExtractor";
+import {
+  preResizeForProcessing,
+  validateImageFile,
+  validateImageForProcessing,
+} from "@/lib/imageProcessor";
 
 type AddStep = "choose" | "camera" | "upload" | "review";
-type ItemUploadStatus = "waiting" | "processing" | "uploading" | "saved" | "failed";
+type ItemPipelineStatus =
+  | "waiting"
+  | "validating"
+  | "processing"
+  | "awaiting_approval"
+  | "approved"
+  | "uploading"
+  | "saved"
+  | "failed";
 
 interface DraftWardrobeItem {
   id: string;
-  blob: Blob;
-  previewUrl: string;
+  originalBlob: Blob;
+  originalPreviewUrl: string;
+  fileName?: string;
+  processedBlob: Blob | null;
+  processedPreviewUrl: string | null;
+  showOriginalPreview: boolean;
+  useOriginalFallback: boolean;
+  photoMode: PhotoProcessingMode;
+  autoSwitchedFromFlatLay: boolean;
+  cutoutReport: CutoutQualityReport | null;
+  qualityWarnings: string[];
+  validationError: string | null;
+  processProgress: number;
+  processStage: string;
   name: string;
   category: WardrobeGarmentCategory;
   subcategory: string;
@@ -47,7 +80,7 @@ interface DraftWardrobeItem {
   season: string;
   notes: string;
   expanded: boolean;
-  status: ItemUploadStatus;
+  status: ItemPipelineStatus;
   error?: string;
 }
 
@@ -64,8 +97,30 @@ const COLOR_PRESETS = [
 ];
 
 const SEASON_OPTIONS = ["Everyday", "Summer", "Layering", "Evening"];
-const PATTERN_OPTIONS = ["Plain", "Striped", "Floral", "Checked", "Graphic", "Textured"];
-const STYLE_OPTIONS = ["Casual", "Minimal", "Tailored", "Streetwear", "Evening", "Sporty"];
+const PATTERN_OPTIONS = [
+  "Plain",
+  "Striped",
+  "Floral",
+  "Checked",
+  "Graphic",
+  "Textured",
+];
+const STYLE_OPTIONS = [
+  "Casual",
+  "Minimal",
+  "Tailored",
+  "Streetwear",
+  "Evening",
+  "Sporty",
+];
+
+const CHECKERBOARD_STYLE: React.CSSProperties = {
+  backgroundColor: "#F5F0E8",
+  backgroundImage:
+    "linear-gradient(45deg, #E3DCD0 25%, transparent 25%), linear-gradient(-45deg, #E3DCD0 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #E3DCD0 75%), linear-gradient(-45deg, transparent 75%, #E3DCD0 75%)",
+  backgroundSize: "14px 14px",
+  backgroundPosition: "0 0, 0 7px, 7px -7px, -7px 0px",
+};
 
 interface AddItemsModalProps {
   open: boolean;
@@ -77,9 +132,15 @@ interface AddItemsModalProps {
 
 export function mapApiItemToWardrobeItem(api: ApiWardrobeItem): WardrobeItem {
   const cat = (
-    ["tops", "jackets", "bottoms", "dresses", "shoes", "accessories", "other"].includes(
-      api.category,
-    )
+    [
+      "tops",
+      "jackets",
+      "bottoms",
+      "dresses",
+      "shoes",
+      "accessories",
+      "other",
+    ].includes(api.category)
       ? api.category
       : "other"
   ) as WardrobeGarmentCategory;
@@ -120,6 +181,27 @@ export function mapApiItemToWardrobeItem(api: ApiWardrobeItem): WardrobeItem {
   };
 }
 
+function getStatusBadgeLabel(status: ItemPipelineStatus): string {
+  switch (status) {
+    case "waiting":
+      return "Ready";
+    case "validating":
+      return "Validating";
+    case "processing":
+      return "Processing";
+    case "awaiting_approval":
+      return "Needs Review";
+    case "approved":
+      return "Approved";
+    case "uploading":
+      return "Uploading";
+    case "saved":
+      return "Saved";
+    case "failed":
+      return "Failed";
+  }
+}
+
 export function AddItemsModal({
   open,
   accessToken,
@@ -133,23 +215,34 @@ export function AddItemsModal({
   const [batchCategory, setBatchCategory] =
     React.useState<WardrobeGarmentCategory>(defaultCategory);
   const [batchSeason, setBatchSeason] = React.useState("Everyday");
+  const [batchPhotoMode, setBatchPhotoMode] =
+    React.useState<PhotoProcessingMode>("flat-lay");
+  const [extractingBatch, setExtractingBatch] = React.useState(false);
   const [savingBatch, setSavingBatch] = React.useState(false);
   const [batchError, setBatchError] = React.useState<string | null>(null);
   const [batchSuccessCount, setBatchSuccessCount] = React.useState(0);
 
   const replaceInputRef = React.useRef<HTMLInputElement | null>(null);
   const replaceTargetIdRef = React.useRef<string | null>(null);
+  const draftsRef = React.useRef<DraftWardrobeItem[]>(drafts);
+
+  React.useEffect(() => {
+    draftsRef.current = drafts;
+  }, [drafts]);
 
   const resetAll = React.useCallback(() => {
     setDrafts((prev) => {
       for (const d of prev) {
-        URL.revokeObjectURL(d.previewUrl);
+        URL.revokeObjectURL(d.originalPreviewUrl);
+        if (d.processedPreviewUrl) URL.revokeObjectURL(d.processedPreviewUrl);
       }
       return [];
     });
     setStep("choose");
     setBatchCategory(defaultCategory);
     setBatchSeason("Everyday");
+    setBatchPhotoMode("flat-lay");
+    setExtractingBatch(false);
     setSavingBatch(false);
     setBatchError(null);
     setBatchSuccessCount(0);
@@ -162,66 +255,141 @@ export function AddItemsModal({
   }, [open, resetAll]);
 
   const handleClose = () => {
-    if (savingBatch) return;
+    if (savingBatch || extractingBatch) return;
     onClose();
   };
 
+  const updateDraft = React.useCallback(
+    (id: string, patch: Partial<DraftWardrobeItem>) => {
+      setDrafts((prev) =>
+        prev.map((d) => (d.id === id ? { ...d, ...patch } : d)),
+      );
+    },
+    [],
+  );
+
+  const runValidationAndExtract = React.useCallback(
+    async (items: DraftWardrobeItem[]) => {
+      const validItems: DraftWardrobeItem[] = [];
+
+      for (const item of items) {
+        updateDraft(item.id, {
+          status: "validating",
+          validationError: null,
+          qualityWarnings: [],
+        });
+        const result = await validateImageForProcessing(
+          item.originalBlob,
+          item.fileName,
+        );
+        if (!result.valid) {
+          updateDraft(item.id, {
+            status: "failed",
+            validationError: result.blockingError,
+            error: result.blockingError ?? "Invalid photograph.",
+            qualityWarnings: [],
+          });
+        } else {
+          updateDraft(item.id, {
+            status: "waiting",
+            validationError: null,
+            error: undefined,
+            qualityWarnings: result.warnings,
+          });
+          validItems.push(item);
+        }
+      }
+
+      if (validItems.length === 0) return;
+
+      setExtractingBatch(true);
+      setBatchError(null);
+      for (const validItem of validItems) {
+        const latest = draftsRef.current.find((d) => d.id === validItem.id);
+        if (!latest || latest.validationError) continue;
+        await extractSingleItemRef.current(latest);
+      }
+      setExtractingBatch(false);
+    },
+    [updateDraft],
+  );
+
+  const createDraftBase = (
+    id: string,
+    blob: Blob,
+    previewUrl: string,
+    category: WardrobeGarmentCategory,
+    name: string,
+    fileName?: string,
+  ): DraftWardrobeItem => ({
+    id,
+    originalBlob: blob,
+    originalPreviewUrl: previewUrl,
+    fileName,
+    processedBlob: null,
+    processedPreviewUrl: null,
+    showOriginalPreview: false,
+    useOriginalFallback: false,
+    photoMode: batchPhotoMode,
+    autoSwitchedFromFlatLay: false,
+    cutoutReport: null,
+    qualityWarnings: [],
+    validationError: null,
+    processProgress: 0,
+    processStage: "",
+    name,
+    category,
+    subcategory: "",
+    color: "",
+    swatchHex: "#535B3D",
+    pattern: "",
+    style: "",
+    occasion: "",
+    brand: "",
+    season: batchSeason,
+    notes: "",
+    expanded: false,
+    status: "validating",
+  });
+
   const handleCameraFinish = (captured: CapturedDraftPhoto[]) => {
-    const mapped: DraftWardrobeItem[] = captured.map((c) => ({
-      id: c.id,
-      blob: c.blob,
-      previewUrl: c.previewUrl,
-      name: "",
-      category: c.category,
-      subcategory: "",
-      color: "",
-      swatchHex: "#535B3D",
-      pattern: "",
-      style: "",
-      occasion: "",
-      brand: "",
-      season: "Everyday",
-      notes: "",
-      expanded: false,
-      status: "waiting",
-    }));
+    setBatchError(null);
+    setBatchSuccessCount(0);
+    const mapped = captured.map((c) =>
+      createDraftBase(c.id, c.blob, c.previewUrl, c.category, ""),
+    );
     setDrafts(mapped);
     setStep("review");
+    void runValidationAndExtract(mapped);
   };
 
   const handleUploadFinish = (uploaded: UploadedDraftPhoto[]) => {
-    const mapped: DraftWardrobeItem[] = uploaded.map((u) => ({
-      id: u.id,
-      blob: u.file,
-      previewUrl: u.previewUrl,
-      name: u.name,
-      category: u.category,
-      subcategory: "",
-      color: "",
-      swatchHex: "#535B3D",
-      pattern: "",
-      style: "",
-      occasion: "",
-      brand: "",
-      season: "Everyday",
-      notes: "",
-      expanded: false,
-      status: "waiting",
-    }));
+    setBatchError(null);
+    setBatchSuccessCount(0);
+    const mapped = uploaded.map((u) =>
+      createDraftBase(
+        u.id,
+        u.file,
+        u.previewUrl,
+        u.category,
+        u.name,
+        u.file.name,
+      ),
+    );
     setDrafts(mapped);
     setStep("review");
-  };
-
-  const updateDraft = (id: string, patch: Partial<DraftWardrobeItem>) => {
-    setDrafts((prev) =>
-      prev.map((d) => (d.id === id ? { ...d, ...patch } : d)),
-    );
+    void runValidationAndExtract(mapped);
   };
 
   const removeDraft = (id: string) => {
     setDrafts((prev) => {
       const target = prev.find((d) => d.id === id);
-      if (target) URL.revokeObjectURL(target.previewUrl);
+      if (target) {
+        URL.revokeObjectURL(target.originalPreviewUrl);
+        if (target.processedPreviewUrl) {
+          URL.revokeObjectURL(target.processedPreviewUrl);
+        }
+      }
       const next = prev.filter((d) => d.id !== id);
       if (next.length === 0) {
         setStep("choose");
@@ -243,27 +411,143 @@ export function AddItemsModal({
     }
 
     setBatchError(null);
+    const newPreviewUrl = URL.createObjectURL(file);
+    let updatedItem: DraftWardrobeItem | null = null;
+
     setDrafts((prev) =>
       prev.map((d) => {
         if (d.id !== targetId) return d;
-        URL.revokeObjectURL(d.previewUrl);
-        return {
+        URL.revokeObjectURL(d.originalPreviewUrl);
+        if (d.processedPreviewUrl) URL.revokeObjectURL(d.processedPreviewUrl);
+        updatedItem = {
           ...d,
-          blob: file,
-          previewUrl: URL.createObjectURL(file),
-          status: "waiting",
+          originalBlob: file,
+          originalPreviewUrl: newPreviewUrl,
+          fileName: file.name,
+          processedBlob: null,
+          processedPreviewUrl: null,
+          showOriginalPreview: false,
+          useOriginalFallback: false,
+          autoSwitchedFromFlatLay: false,
+          cutoutReport: null,
+          qualityWarnings: [],
+          validationError: null,
+          processProgress: 0,
+          processStage: "",
+          status: "validating",
           error: undefined,
         };
+        return updatedItem;
       }),
     );
+
+    if (updatedItem) {
+      void runValidationAndExtract([updatedItem]);
+    }
   };
+
+  const extractSingleItem = React.useCallback(
+    async (
+      item: DraftWardrobeItem,
+      overrideMode?: PhotoProcessingMode,
+    ) => {
+    if (item.validationError) return;
+    const activeMode = overrideMode ?? item.photoMode;
+
+    try {
+      updateDraft(item.id, {
+        status: "processing",
+        photoMode: activeMode,
+        autoSwitchedFromFlatLay: false,
+        cutoutReport: null,
+        error: undefined,
+        processProgress: 5,
+        processStage: "Resizing for extraction...",
+        useOriginalFallback: false,
+        showOriginalPreview: false,
+      });
+
+      const { preResizedBlob } = await preResizeForProcessing(item.originalBlob);
+
+      const {
+        blob: cutoutBlob,
+        report,
+        effectiveMode,
+        autoSwitchedFromFlatLay,
+      } = await extractGarmentCutout({
+        preResizedBlob,
+        mode: activeMode,
+        category: item.category,
+        subcategory: item.subcategory,
+        onProgress: ({ stage, progress }) => {
+          updateDraft(item.id, {
+            processStage: stage,
+            processProgress: progress,
+          });
+        },
+      });
+
+      const existing = draftsRef.current.find((d) => d.id === item.id);
+      if (existing?.processedPreviewUrl) {
+        URL.revokeObjectURL(existing.processedPreviewUrl);
+      }
+
+      if (report.status === "rejected") {
+        updateDraft(item.id, {
+          processedBlob: null,
+          processedPreviewUrl: null,
+          cutoutReport: report,
+          photoMode: effectiveMode,
+          autoSwitchedFromFlatLay: Boolean(autoSwitchedFromFlatLay),
+          status: "failed",
+          error:
+            report.warnings[0] ??
+            "No garment was detected in this cutout. Please try a clearer photo.",
+          processProgress: 0,
+          processStage: "",
+        });
+        return;
+      }
+
+      const cutoutUrl = URL.createObjectURL(cutoutBlob);
+      const nextStatus: ItemPipelineStatus =
+        report.status === "approved" ? "approved" : "awaiting_approval";
+
+      updateDraft(item.id, {
+        processedBlob: cutoutBlob,
+        processedPreviewUrl: cutoutUrl,
+        cutoutReport: report,
+        photoMode: effectiveMode,
+        autoSwitchedFromFlatLay: Boolean(autoSwitchedFromFlatLay),
+        status: nextStatus,
+        processProgress: 100,
+        processStage:
+          nextStatus === "approved" ? "Approved" : "Needs review",
+        error: undefined,
+      });
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : "Extraction failed. You can retry, switch mode, or use the original photo.";
+      updateDraft(item.id, {
+        status: "failed",
+        error: message,
+        processProgress: 0,
+        processStage: "",
+      });
+    }
+  }, [updateDraft]);
+
+  const extractSingleItemRef = React.useRef(extractSingleItem);
+  React.useEffect(() => {
+    extractSingleItemRef.current = extractSingleItem;
+  }, [extractSingleItem]);
 
   const applyCategoryToAll = (cat: WardrobeGarmentCategory) => {
     setBatchCategory(cat);
     setDrafts((prev) =>
-      prev.map((d) =>
-        d.status === "saved" ? d : { ...d, category: cat },
-      ),
+      prev.map((d) => (d.status === "saved" ? d : { ...d, category: cat })),
     );
   };
 
@@ -274,15 +558,38 @@ export function AddItemsModal({
     );
   };
 
+  const applyPhotoModeToAll = (mode: PhotoProcessingMode) => {
+    setBatchPhotoMode(mode);
+    setDrafts((prev) =>
+      prev.map((d) =>
+        d.status === "saved" || d.status === "uploading"
+          ? d
+          : { ...d, photoMode: mode },
+      ),
+    );
+  };
+
+  const approveAllExtracted = () => {
+    setDrafts((prev) =>
+      prev.map((d) =>
+        d.status === "awaiting_approval" ? { ...d, status: "approved" } : d,
+      ),
+    );
+  };
+
   const saveItems = async (onlyFailed = false) => {
     if (!accessToken) {
       setBatchError("Your session has expired. Please sign in again.");
       return;
     }
 
-    const targets = drafts.filter((d) =>
-      onlyFailed ? d.status === "failed" : d.status !== "saved",
-    );
+    const targets = drafts.filter((d) => {
+      if (d.validationError) return false;
+      if (onlyFailed) {
+        return d.status === "failed" && (Boolean(d.processedBlob) || d.useOriginalFallback);
+      }
+      return d.status === "approved";
+    });
     if (targets.length === 0) return;
 
     setSavingBatch(true);
@@ -300,23 +607,21 @@ export function AddItemsModal({
         if (!item) continue;
 
         try {
-          updateDraft(item.id, { status: "processing", error: undefined });
-          const processed = await processGarmentImage(item.blob);
+          const uploadBlob =
+            item.useOriginalFallback || !item.processedBlob
+              ? item.originalBlob
+              : item.processedBlob;
 
-          updateDraft(item.id, { status: "uploading" });
-          const ext = processed.mimeType === "image/webp" ? "webp" : "jpg";
+          updateDraft(item.id, { status: "uploading", error: undefined });
           const formData = new FormData();
-          formData.append(
-            "image",
-            processed.originalBlob,
-            `original.${ext}`,
-          );
-          formData.append(
-            "thumbnail",
-            processed.thumbnailBlob,
-            `thumbnail.${ext}`,
-          );
+          formData.append("image", uploadBlob, "garment.png");
           formData.append("category", item.category);
+          formData.append(
+            "processing_status",
+            item.useOriginalFallback || !item.processedBlob
+              ? "original"
+              : "processed",
+          );
           if (item.name.trim()) formData.append("name", item.name.trim());
           if (item.subcategory.trim()) {
             formData.append("subcategory", item.subcategory.trim());
@@ -365,16 +670,27 @@ export function AddItemsModal({
     const failedCount = targets.length - savedResults.length;
     if (failedCount > 0) {
       setBatchError(
-        `${failedCount} ${failedCount === 1 ? "item" : "items"} failed to save. Review the errors below and click Retry Failed.`,
+        `${failedCount} ${failedCount === 1 ? "item" : "items"} failed to save. Review the errors below and retry.`,
       );
-    } else {
+    } else if (
+      draftsRef.current.every((d) => d.status === "saved")
+    ) {
       window.setTimeout(() => {
         onClose();
       }, 650);
     }
   };
 
-  const hasFailed = drafts.some((d) => d.status === "failed");
+  const awaitingApprovalCount = drafts.filter(
+    (d) => d.status === "awaiting_approval",
+  ).length;
+  const approvedCount = drafts.filter((d) => d.status === "approved").length;
+  const hasFailedUpload = drafts.some(
+    (d) =>
+      d.status === "failed" &&
+      !d.validationError &&
+      (Boolean(d.processedBlob) || d.useOriginalFallback),
+  );
   const allSaved =
     drafts.length > 0 && drafts.every((d) => d.status === "saved");
 
@@ -405,7 +721,7 @@ export function AddItemsModal({
             }
             transition={{ duration: 0.26, ease: [0.22, 1, 0.36, 1] }}
             onClick={(e) => e.stopPropagation()}
-            className="relative flex max-h-[92vh] w-full max-w-[820px] flex-col overflow-hidden rounded-[28px] border border-white/85 bg-[#FBF7F0]/96 shadow-[0_32px_84px_rgba(28,22,16,0.28),inset_0_1px_0_rgba(255,255,255,0.95)] backdrop-blur-2xl"
+            className="relative flex max-h-[92vh] w-full max-w-[880px] flex-col overflow-hidden rounded-[28px] border border-white/85 bg-[#FBF7F0]/96 shadow-[0_32px_84px_rgba(28,22,16,0.28),inset_0_1px_0_rgba(255,255,255,0.95)] backdrop-blur-2xl"
           >
             {/* Modal Header */}
             <div className="flex items-center justify-between border-b border-[#1E1A16]/10 px-6 py-4 sm:px-7">
@@ -414,7 +730,7 @@ export function AddItemsModal({
                   {step === "choose" && "Add to Your Archive"}
                   {step === "camera" && "Take Garment Photos"}
                   {step === "upload" && "Upload Garment Photos"}
-                  {step === "review" && "Review & Add Details"}
+                  {step === "review" && "Extract, Preview & Save"}
                 </h2>
                 <p className="mt-0.5 text-xs text-[#5E5449]">
                   {step === "choose" &&
@@ -424,12 +740,12 @@ export function AddItemsModal({
                   {step === "upload" &&
                     "Select one or more clothing photographs to add to your wardrobe."}
                   {step === "review" &&
-                    "Assign categories and optional details, then save the whole batch."}
+                    "Validate photos, extract transparent cutouts, review previews, and save your batch."}
                 </p>
               </div>
               <button
                 type="button"
-                disabled={savingBatch}
+                disabled={savingBatch || extractingBatch}
                 onClick={handleClose}
                 aria-label="Close modal"
                 className="inline-flex size-9 items-center justify-center rounded-full border border-[#1E1A16]/12 bg-white/75 text-[#463F37] transition-colors hover:bg-white disabled:opacity-45"
@@ -505,6 +821,29 @@ export function AddItemsModal({
 
                     <div className="flex items-center gap-2">
                       <label
+                        htmlFor="batch-photo-mode"
+                        className="text-xs text-[#4C443B]"
+                      >
+                        Photo Type:
+                      </label>
+                      <select
+                        id="batch-photo-mode"
+                        disabled={savingBatch || extractingBatch}
+                        value={batchPhotoMode}
+                        onChange={(e) =>
+                          applyPhotoModeToAll(
+                            e.target.value as PhotoProcessingMode,
+                          )
+                        }
+                        className="rounded-lg border border-[#1E1A16]/15 bg-white px-2.5 py-1 text-xs text-[#1E1A16] outline-none focus:border-[#535B3D]"
+                      >
+                        <option value="flat-lay">Flat-lay / Hanger</option>
+                        <option value="worn">Worn / Selfie</option>
+                      </select>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <label
                         htmlFor="batch-category"
                         className="text-xs text-[#4C443B]"
                       >
@@ -512,7 +851,7 @@ export function AddItemsModal({
                       </label>
                       <select
                         id="batch-category"
-                        disabled={savingBatch}
+                        disabled={savingBatch || extractingBatch}
                         value={batchCategory}
                         onChange={(e) =>
                           applyCategoryToAll(
@@ -538,7 +877,7 @@ export function AddItemsModal({
                       </label>
                       <select
                         id="batch-season"
-                        disabled={savingBatch}
+                        disabled={savingBatch || extractingBatch}
                         value={batchSeason}
                         onChange={(e) => applySeasonToAll(e.target.value)}
                         className="rounded-lg border border-[#1E1A16]/15 bg-white px-2.5 py-1 text-xs text-[#1E1A16] outline-none focus:border-[#535B3D]"
@@ -570,8 +909,8 @@ export function AddItemsModal({
                       <CheckCircle2 className="size-4 shrink-0" />
                       <p>
                         {batchSuccessCount}{" "}
-                        {batchSuccessCount === 1 ? "item" : "items"} saved to
-                        your wardrobe!
+                        {batchSuccessCount === 1 ? "item" : "items"} processed
+                        and saved to your wardrobe!
                       </p>
                     </div>
                   )}
@@ -584,14 +923,25 @@ export function AddItemsModal({
                     onChange={handleReplacePhoto}
                   />
 
-                  {/* Per-item Metadata Cards */}
+                  {/* Per-item Cards */}
                   <div className="space-y-3">
                     {drafts.map((item, idx) => {
                       const catMeta = ADD_ITEM_CATEGORIES.find(
                         (c) => c.id === item.category,
                       );
                       const isLocked =
-                        savingBatch || item.status === "saved";
+                        savingBatch ||
+                        item.status === "saved" ||
+                        item.status === "uploading" ||
+                        item.status === "processing";
+
+                      const previewSrc =
+                        item.showOriginalPreview || !item.processedPreviewUrl
+                          ? item.originalPreviewUrl
+                          : item.processedPreviewUrl;
+                      const showingCutout =
+                        Boolean(item.processedPreviewUrl) &&
+                        !item.showOriginalPreview;
 
                       return (
                         <div
@@ -599,47 +949,84 @@ export function AddItemsModal({
                           className="rounded-2xl border border-white/85 bg-white/72 p-3.5 shadow-sm"
                         >
                           <div className="flex flex-col gap-3.5 sm:flex-row sm:items-start">
-                            {/* Thumbnail + Status */}
-                            <div className="relative h-28 w-24 shrink-0 overflow-hidden rounded-xl bg-[#EFE7DB]">
-                              <img
-                                src={item.previewUrl}
-                                alt={item.name || `Item ${idx + 1}`}
-                                className="h-full w-full object-cover"
-                              />
+                            {/* Preview Stage with Checkerboard Transparency */}
+                            <div className="flex shrink-0 flex-col items-center gap-1.5 sm:w-32">
+                              <div
+                                style={
+                                  showingCutout ? CHECKERBOARD_STYLE : undefined
+                                }
+                                className="relative flex h-32 w-32 items-center justify-center overflow-hidden rounded-xl border border-[#1E1A16]/12 bg-[#EFE7DB]"
+                              >
+                                <img
+                                  src={previewSrc}
+                                  alt={item.name || `Item ${idx + 1}`}
+                                  className="max-h-full max-w-full object-contain"
+                                />
+                                {item.status === "processing" && (
+                                  <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/45 p-2 text-center text-white backdrop-blur-[2px]">
+                                    <Loader2 className="size-5 animate-spin" />
+                                    <span className="mt-1 text-[10px] font-medium">
+                                      {item.processProgress}%
+                                    </span>
+                                  </div>
+                                )}
+                              </div>
+
+                              {item.processedPreviewUrl && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateDraft(item.id, {
+                                      showOriginalPreview:
+                                        !item.showOriginalPreview,
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1 text-[10.5px] font-medium text-[#535B3D] hover:underline"
+                                >
+                                  <Eye className="size-3" />
+                                  {item.showOriginalPreview
+                                    ? "Show Cutout"
+                                    : "Compare Original"}
+                                </button>
+                              )}
                             </div>
 
-                            {/* Primary Metadata */}
+                            {/* Primary Metadata & Extraction Controls */}
                             <div className="min-w-0 flex-1 space-y-2.5">
                               <div className="flex flex-wrap items-center justify-between gap-2">
-                                <div className="flex items-center gap-2">
+                                <div className="flex flex-wrap items-center gap-2">
                                   <span className="text-[11px] font-medium text-[#6B6155]">
                                     Item {idx + 1}
                                   </span>
-                                  {item.status !== "waiting" && (
-                                    <span
-                                      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10.5px] font-medium ${
-                                        item.status === "saved"
-                                          ? "bg-[#535B3D]/15 text-[#3E452D]"
-                                          : item.status === "failed"
-                                            ? "bg-[#FAF1EE] text-[#7A2E2A]"
+                                  <span
+                                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10.5px] font-medium ${
+                                      item.status === "saved" ||
+                                      item.status === "approved"
+                                        ? "bg-[#535B3D]/15 text-[#3E452D]"
+                                        : item.status === "failed"
+                                          ? "bg-[#FAF1EE] text-[#7A2E2A]"
+                                          : item.status === "awaiting_approval"
+                                            ? "bg-[#E6DFCE] text-[#3C352E]"
                                             : "bg-[#EFE7DB] text-[#4C443B]"
-                                      }`}
-                                    >
-                                      {(item.status === "processing" ||
-                                        item.status === "uploading") && (
-                                        <Loader2 className="size-3 animate-spin" />
-                                      )}
-                                      {item.status === "saved" && (
-                                        <CheckCircle2 className="size-3" />
-                                      )}
-                                      {item.status === "processing" &&
-                                        "Processing"}
-                                      {item.status === "uploading" &&
-                                        "Uploading"}
-                                      {item.status === "saved" && "Saved"}
-                                      {item.status === "failed" && "Failed"}
-                                    </span>
-                                  )}
+                                    }`}
+                                  >
+                                    {(item.status === "processing" ||
+                                      item.status === "uploading" ||
+                                      item.status === "validating") && (
+                                      <Loader2 className="size-3 animate-spin" />
+                                    )}
+                                    {(item.status === "saved" ||
+                                      item.status === "approved") && (
+                                      <CheckCircle2 className="size-3" />
+                                    )}
+                                    {getStatusBadgeLabel(item.status)}
+                                  </span>
+                                  {item.status === "processing" &&
+                                    item.processStage && (
+                                      <span className="text-[11px] text-[#5E5449]">
+                                        {item.processStage}
+                                      </span>
+                                    )}
                                 </div>
 
                                 {!isLocked && (
@@ -667,7 +1054,86 @@ export function AddItemsModal({
                                 )}
                               </div>
 
+                              {/* Quality Warnings & Post-Extraction Review Diagnostics */}
+                              {(item.qualityWarnings.length > 0 ||
+                                (item.cutoutReport &&
+                                  item.cutoutReport.warnings.length > 0 &&
+                                  item.status === "awaiting_approval") ||
+                                item.autoSwitchedFromFlatLay ||
+                                (item.cutoutReport &&
+                                  item.cutoutReport.removedSpeckCount > 0)) && (
+                                <div className="space-y-1.5">
+                                  {item.autoSwitchedFromFlatLay && (
+                                    <div className="inline-flex items-center gap-1.5 rounded-full bg-[#535B3D]/12 px-2.5 py-0.5 text-[10.5px] font-medium text-[#3E452D]">
+                                      <Sparkles className="size-3" />
+                                      Auto-switched to Worn mode
+                                    </div>
+                                  )}
+
+                                  {item.cutoutReport &&
+                                    item.cutoutReport.removedSpeckCount > 0 && (
+                                      <p className="text-[11px] text-[#535B3D]">
+                                        Cleaned{" "}
+                                        {item.cutoutReport.removedSpeckCount}{" "}
+                                        tiny background{" "}
+                                        {item.cutoutReport.removedSpeckCount === 1
+                                          ? "speck"
+                                          : "specks"}{" "}
+                                        automatically.
+                                      </p>
+                                    )}
+
+                                  {(item.qualityWarnings.length > 0 ||
+                                    (item.cutoutReport?.warnings.length ?? 0) >
+                                      0) && (
+                                    <div className="flex items-start gap-2 rounded-xl border border-[#B7893D]/25 bg-[#FBF6EB] px-3 py-2 text-[11px] text-[#6B4F1D]">
+                                      <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+                                      <div className="space-y-0.5">
+                                        {item.qualityWarnings.map((w) => (
+                                          <p key={w}>{w}</p>
+                                        ))}
+                                        {item.status === "awaiting_approval" &&
+                                          item.cutoutReport?.warnings.map((w) => (
+                                            <p key={w}>{w}</p>
+                                          ))}
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+
+                              {/* Blocking Validation or Processing Error */}
+                              {(item.validationError || item.error) && (
+                                <div className="flex items-start gap-2 rounded-xl border border-[#7A2E2A]/25 bg-[#FAF1EE] px-3 py-2 text-[11px] text-[#7A2E2A]">
+                                  <AlertCircle className="mt-0.5 size-3.5 shrink-0" />
+                                  <p>{item.validationError || item.error}</p>
+                                </div>
+                              )}
+
+                              {/* Photo Type + Category + Name */}
                               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                                <div>
+                                  <label className="block text-[10px] font-medium uppercase tracking-[0.14em] text-[#6B6155]">
+                                    Photo Type
+                                  </label>
+                                  <select
+                                    disabled={isLocked}
+                                    value={item.photoMode}
+                                    onChange={(e) =>
+                                      updateDraft(item.id, {
+                                        photoMode: e.target
+                                          .value as PhotoProcessingMode,
+                                      })
+                                    }
+                                    className="mt-1 w-full rounded-lg border border-[#1E1A16]/15 bg-white px-2.5 py-1.5 text-xs text-[#1E1A16] outline-none focus:border-[#535B3D]"
+                                  >
+                                    <option value="flat-lay">
+                                      Flat-lay / Hanger
+                                    </option>
+                                    <option value="worn">Worn / Selfie</option>
+                                  </select>
+                                </div>
+
                                 <div>
                                   <label className="block text-[10px] font-medium uppercase tracking-[0.14em] text-[#6B6155]">
                                     Category *
@@ -708,30 +1174,82 @@ export function AddItemsModal({
                                     className="mt-1 w-full rounded-lg border border-[#1E1A16]/15 bg-white px-2.5 py-1.5 text-xs text-[#1E1A16] outline-none focus:border-[#535B3D]"
                                   />
                                 </div>
-
-                                <div>
-                                  <label className="block text-[10px] font-medium uppercase tracking-[0.14em] text-[#6B6155]">
-                                    Subcategory
-                                  </label>
-                                  <select
-                                    disabled={isLocked}
-                                    value={item.subcategory}
-                                    onChange={(e) =>
-                                      updateDraft(item.id, {
-                                        subcategory: e.target.value,
-                                      })
-                                    }
-                                    className="mt-1 w-full rounded-lg border border-[#1E1A16]/15 bg-white px-2.5 py-1.5 text-xs text-[#1E1A16] outline-none focus:border-[#535B3D]"
-                                  >
-                                    <option value="">Select</option>
-                                    {(catMeta?.subcategories ?? []).map((s) => (
-                                      <option key={s} value={s}>
-                                        {s}
-                                      </option>
-                                    ))}
-                                  </select>
-                                </div>
                               </div>
+
+                              {/* Per-Item Cutout Action Row */}
+                              {!item.validationError &&
+                                item.status !== "saved" &&
+                                item.status !== "uploading" &&
+                                item.status !== "processing" &&
+                                item.status !== "validating" && (
+                                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                                    {item.status === "awaiting_approval" && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          updateDraft(item.id, {
+                                            status: "approved",
+                                          })
+                                        }
+                                        className="inline-flex items-center gap-1.5 rounded-full bg-[#535B3D] px-3.5 py-1 text-[11px] font-medium text-[#FBF7F0] hover:bg-[#464D33]"
+                                      >
+                                        <Check className="size-3" />
+                                        Approve Cutout
+                                      </button>
+                                    )}
+
+                                    {item.photoMode === "flat-lay" &&
+                                      (item.status === "awaiting_approval" ||
+                                        item.status === "failed") && (
+                                        <button
+                                          type="button"
+                                          disabled={extractingBatch}
+                                          onClick={() =>
+                                            void extractSingleItem(item, "worn")
+                                          }
+                                          className="inline-flex items-center gap-1.5 rounded-full border border-[#535B3D]/40 bg-[#F5EFE6] px-3.5 py-1 text-[11px] font-medium text-[#3E452D] hover:bg-[#EBE2D4] disabled:opacity-45"
+                                        >
+                                          <RefreshCw className="size-3" />
+                                          Switch to Worn &amp; Retry
+                                        </button>
+                                      )}
+
+                                    {(item.status === "failed" ||
+                                      item.status === "awaiting_approval" ||
+                                      item.status === "approved") &&
+                                      Boolean(item.processedPreviewUrl) && (
+                                      <button
+                                        type="button"
+                                        disabled={extractingBatch}
+                                        onClick={() =>
+                                          void extractSingleItem(item)
+                                        }
+                                        className="inline-flex items-center gap-1.5 rounded-full border border-[#535B3D]/30 bg-white px-3.5 py-1 text-[11px] font-medium text-[#1E1A16] hover:bg-[#F5EFE6] disabled:opacity-45"
+                                      >
+                                        <Sparkles className="size-3 text-[#535B3D]" />
+                                        Retry Extraction
+                                      </button>
+                                    )}
+
+                                    {item.status !== "approved" &&
+                                      item.status !== "failed" && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          updateDraft(item.id, {
+                                            useOriginalFallback: true,
+                                            showOriginalPreview: true,
+                                            status: "approved",
+                                            error: undefined,
+                                          })
+                                        }
+                                        className="rounded-full border border-[#1E1A16]/15 bg-white/80 px-3 py-1 text-[11px] font-medium text-[#4C443B] hover:bg-white"
+                                      >
+                                        Use Original Photo
+                                      </button>
+                                    )}
+                                  </div>
+                                )}
 
                               {/* Optional Details Toggle */}
                               <button
@@ -751,7 +1269,7 @@ export function AddItemsModal({
                                 ) : (
                                   <>
                                     <ChevronDown className="size-3.5" />
-                                    Add colour, pattern, style &amp; notes
+                                    Subcategory, colour, pattern &amp; notes
                                   </>
                                 )}
                               </button>
@@ -760,22 +1278,45 @@ export function AddItemsModal({
                                 <div className="grid grid-cols-1 gap-2.5 border-t border-[#1E1A16]/8 pt-2.5 sm:grid-cols-3">
                                   <div>
                                     <label className="block text-[10px] font-medium uppercase tracking-[0.14em] text-[#6B6155]">
+                                      Subcategory
+                                    </label>
+                                    <select
+                                      disabled={isLocked}
+                                      value={item.subcategory}
+                                      onChange={(e) =>
+                                        updateDraft(item.id, {
+                                          subcategory: e.target.value,
+                                        })
+                                      }
+                                      className="mt-1 w-full rounded-lg border border-[#1E1A16]/15 bg-white px-2.5 py-1.5 text-xs text-[#1E1A16] outline-none focus:border-[#535B3D]"
+                                    >
+                                      <option value="">Select</option>
+                                      {(catMeta?.subcategories ?? []).map(
+                                        (s) => (
+                                          <option key={s} value={s}>
+                                            {s}
+                                          </option>
+                                        ),
+                                      )}
+                                    </select>
+                                  </div>
+
+                                  <div>
+                                    <label className="block text-[10px] font-medium uppercase tracking-[0.14em] text-[#6B6155]">
                                       Main Colour
                                     </label>
-                                    <div className="mt-1 flex items-center gap-1.5">
-                                      <input
-                                        type="text"
-                                        disabled={isLocked}
-                                        value={item.color}
-                                        onChange={(e) =>
-                                          updateDraft(item.id, {
-                                            color: e.target.value,
-                                          })
-                                        }
-                                        placeholder="e.g. Black"
-                                        className="w-full rounded-lg border border-[#1E1A16]/15 bg-white px-2.5 py-1.5 text-xs text-[#1E1A16] outline-none focus:border-[#535B3D]"
-                                      />
-                                    </div>
+                                    <input
+                                      type="text"
+                                      disabled={isLocked}
+                                      value={item.color}
+                                      onChange={(e) =>
+                                        updateDraft(item.id, {
+                                          color: e.target.value,
+                                        })
+                                      }
+                                      placeholder="e.g. Black"
+                                      className="mt-1 w-full rounded-lg border border-[#1E1A16]/15 bg-white px-2.5 py-1.5 text-xs text-[#1E1A16] outline-none focus:border-[#535B3D]"
+                                    />
                                     <div className="mt-1.5 flex flex-wrap gap-1">
                                       {COLOR_PRESETS.map((c) => (
                                         <button
@@ -882,28 +1423,6 @@ export function AddItemsModal({
                                     />
                                   </div>
 
-                                  <div>
-                                    <label className="block text-[10px] font-medium uppercase tracking-[0.14em] text-[#6B6155]">
-                                      Season
-                                    </label>
-                                    <select
-                                      disabled={isLocked}
-                                      value={item.season}
-                                      onChange={(e) =>
-                                        updateDraft(item.id, {
-                                          season: e.target.value,
-                                        })
-                                      }
-                                      className="mt-1 w-full rounded-lg border border-[#1E1A16]/15 bg-white px-2.5 py-1.5 text-xs text-[#1E1A16] outline-none focus:border-[#535B3D]"
-                                    >
-                                      {SEASON_OPTIONS.map((s) => (
-                                        <option key={s} value={s}>
-                                          {s}
-                                        </option>
-                                      ))}
-                                    </select>
-                                  </div>
-
                                   <div className="sm:col-span-3">
                                     <label className="block text-[10px] font-medium uppercase tracking-[0.14em] text-[#6B6155]">
                                       Notes
@@ -923,12 +1442,6 @@ export function AddItemsModal({
                                   </div>
                                 </div>
                               )}
-
-                              {item.error && (
-                                <p className="text-[11px] text-[#7A2E2A]">
-                                  {item.error}
-                                </p>
-                              )}
                             </div>
                           </div>
                         </div>
@@ -940,18 +1453,30 @@ export function AddItemsModal({
                   <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#1E1A16]/10 pt-4">
                     <button
                       type="button"
-                      disabled={savingBatch}
-                      onClick={() => setStep("choose")}
+                      disabled={savingBatch || extractingBatch}
+                      onClick={resetAll}
                       className="rounded-full border border-[#1E1A16]/15 bg-white/75 px-5 py-2.5 text-xs font-medium text-[#1E1A16] transition-colors hover:bg-white disabled:opacity-45"
                     >
                       Start Over
                     </button>
 
-                    <div className="flex items-center gap-2.5">
-                      {hasFailed && (
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      {awaitingApprovalCount > 0 && (
                         <button
                           type="button"
-                          disabled={savingBatch}
+                          disabled={extractingBatch || savingBatch}
+                          onClick={approveAllExtracted}
+                          className="inline-flex items-center gap-1.5 rounded-full border border-[#535B3D]/35 bg-[#535B3D]/12 px-5 py-2.5 text-xs font-medium text-[#3E452D] transition-colors hover:bg-[#535B3D]/20 disabled:opacity-45"
+                        >
+                          <Check className="size-3.5" />
+                          Approve All ({awaitingApprovalCount})
+                        </button>
+                      )}
+
+                      {hasFailedUpload && (
+                        <button
+                          type="button"
+                          disabled={savingBatch || extractingBatch}
                           onClick={() => void saveItems(true)}
                           className="inline-flex items-center gap-2 rounded-full border border-[#7A2E2A]/30 bg-[#FAF1EE] px-5 py-2.5 text-xs font-medium text-[#7A2E2A] transition-colors hover:bg-[#F5E4DF] disabled:opacity-45"
                         >
@@ -963,17 +1488,21 @@ export function AddItemsModal({
                       {!allSaved && (
                         <button
                           type="button"
-                          disabled={savingBatch || drafts.length === 0}
+                          disabled={
+                            savingBatch ||
+                            extractingBatch ||
+                            approvedCount === 0
+                          }
                           onClick={() => void saveItems(false)}
                           className="inline-flex items-center gap-2 rounded-full bg-[#535B3D] px-6 py-2.5 text-xs font-medium text-[#FBF7F0] shadow-sm transition-colors hover:bg-[#464D33] disabled:pointer-events-none disabled:opacity-45"
                         >
                           {savingBatch ? (
                             <>
                               <Loader2 className="size-3.5 animate-spin" />
-                              Saving Items...
+                              Saving Approved...
                             </>
                           ) : (
-                            <>Save All ({drafts.filter((d) => d.status !== "saved").length})</>
+                            <>Save Approved ({approvedCount})</>
                           )}
                         </button>
                       )}

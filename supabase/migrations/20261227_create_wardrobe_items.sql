@@ -18,6 +18,7 @@ create table if not exists public.wardrobe_items (
   image_path text not null,
   thumbnail_path text,
   image_mime_type text not null default 'image/webp',
+  processing_status text not null default 'processed',
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
@@ -46,6 +47,9 @@ create trigger trg_wardrobe_items_updated_at
   before update on public.wardrobe_items
   for each row
   execute function public.set_wardrobe_items_updated_at();
+
+alter table public.wardrobe_items
+  add column if not exists processing_status text not null default 'processed';
 
 alter table public.wardrobe_items enable row level security;
 
