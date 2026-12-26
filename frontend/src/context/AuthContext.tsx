@@ -1,12 +1,17 @@
 import * as React from "react";
 import type { Session, User } from "@supabase/supabase-js";
+import { getMeApi, loginApi, logoutApi, signupApi } from "@/lib/api";
 import { formatAuthError } from "@/lib/authDisplay";
 import type { SelectedLocation } from "@/lib/location";
-import {
-  isSupabaseConfigured,
-  supabase,
-  supabaseConfigError,
-} from "@/lib/supabase";
+import { supabase } from "@/lib/supabase";
+
+const AUTH_STORAGE_KEY = "aureva-auth-session";
+
+interface StoredAuthState {
+  accessToken: string;
+  user: User;
+  session: Session | null;
+}
 
 interface AuthResult {
   error: string | null;
@@ -41,66 +46,113 @@ interface AuthContextValue {
 
 const AuthContext = React.createContext<AuthContextValue | null>(null);
 
+function readStoredAuth(): StoredAuthState | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(AUTH_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredAuthState>;
+    if (
+      typeof parsed.accessToken === "string" &&
+      parsed.accessToken &&
+      parsed.user
+    ) {
+      return {
+        accessToken: parsed.accessToken,
+        user: parsed.user,
+        session: parsed.session ?? null,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredAuth(state: StoredAuthState | null) {
+  if (typeof window === "undefined") return;
+  try {
+    if (!state) {
+      window.localStorage.removeItem(AUTH_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(state));
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
+  const [user, setUser] = React.useState<User | null>(null);
   const [session, setSession] = React.useState<Session | null>(null);
-  const [loading, setLoading] = React.useState<boolean>(isSupabaseConfigured);
+  const [accessToken, setAccessToken] = React.useState<string | null>(null);
+  const [loading, setLoading] = React.useState<boolean>(true);
   const [isPasswordRecovery, setIsPasswordRecovery] = React.useState(false);
 
   React.useEffect(() => {
-    if (!supabase) {
+    let mounted = true;
+    const stored = readStoredAuth();
+
+    if (!stored) {
       setLoading(false);
       return;
     }
 
-    let mounted = true;
-    supabase.auth
-      .getSession()
-      .then(({ data, error }) => {
-        if (!mounted) return;
-        if (!error) {
-          setSession(data.session ?? null);
-        }
-        setLoading(false);
-      })
-      .catch(() => {
-        if (!mounted) return;
-        setLoading(false);
-      });
+    setUser(stored.user);
+    setSession(stored.session);
+    setAccessToken(stored.accessToken);
 
-    const { data: listener } = supabase.auth.onAuthStateChange(
-      (event, nextSession) => {
-        setSession(nextSession ?? null);
-        setLoading(false);
-        if (event === "PASSWORD_RECOVERY") {
-          setIsPasswordRecovery(true);
-        } else if (event === "SIGNED_OUT") {
-          setIsPasswordRecovery(false);
+    getMeApi(stored.accessToken)
+      .then(({ user: freshUser }) => {
+        if (!mounted) return;
+        setUser(freshUser);
+        writeStoredAuth({
+          accessToken: stored.accessToken,
+          user: freshUser,
+          session: stored.session,
+        });
+      })
+      .catch((err) => {
+        if (!mounted) return;
+        // Clear stored session only when the token is rejected, not on network hiccups
+        const message = err instanceof Error ? err.message.toLowerCase() : "";
+        if (
+          message.includes("invalid") ||
+          message.includes("expired") ||
+          message.includes("missing") ||
+          message.includes("unauthorized")
+        ) {
+          setUser(null);
+          setSession(null);
+          setAccessToken(null);
+          writeStoredAuth(null);
         }
-      },
-    );
+      })
+      .finally(() => {
+        if (mounted) setLoading(false);
+      });
 
     return () => {
       mounted = false;
-      listener.subscription.unsubscribe();
     };
   }, []);
 
   const signIn = React.useCallback(
     async (email: string, password: string): Promise<AuthResult> => {
-      if (!supabase) {
-        return {
-          error:
-            supabaseConfigError ??
-            "Authentication service is not configured yet.",
-        };
-      }
-
       try {
-        const { error } = await supabase.auth.signInWithPassword({
-          email,
-          password,
+        const data = await loginApi({ email, password });
+        if (!data.user || !data.accessToken) {
+          return { error: "Invalid response from authentication server." };
+        }
+        setUser(data.user);
+        setSession(data.session);
+        setAccessToken(data.accessToken);
+        writeStoredAuth({
+          accessToken: data.accessToken,
+          user: data.user,
+          session: data.session,
         });
-        return { error: error ? formatAuthError(error.message) : null };
+        return { error: null };
       } catch (err) {
         return {
           error: formatAuthError(
@@ -119,62 +171,31 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       password: string,
       profile?: SignUpProfileMetadata,
     ): Promise<AuthResult> => {
-      if (!supabase) {
-        return {
-          error:
-            supabaseConfigError ??
-            "Authentication service is not configured yet.",
-        };
-      }
-
       try {
-        const emailRedirectTo =
-          typeof window !== "undefined"
-            ? `${window.location.origin}/dashboard`
-            : undefined;
-
-        const metadata: Record<string, unknown> = {
-          full_name: fullName.trim(),
-        };
-        if (profile?.location) {
-          metadata.location = profile.location;
-          metadata.city = profile.location.city;
-        } else if (profile?.city?.trim()) {
-          metadata.city = profile.city.trim();
-        }
-        const trimmedGender = profile?.gender?.trim();
-        if (trimmedGender) {
-          metadata.gender = trimmedGender;
-        }
-
-        const { data, error } = await supabase.auth.signUp({
+        const data = await signupApi({
+          fullName: fullName.trim(),
           email,
           password,
-          options: {
-            emailRedirectTo,
-            data: metadata,
-          },
+          gender: profile?.gender,
+          city: profile?.city,
+          location: profile?.location,
         });
 
-        if (error) {
-          return { error: formatAuthError(error.message) };
+        if (data.user && data.accessToken) {
+          setUser(data.user);
+          setSession(data.session);
+          setAccessToken(data.accessToken);
+          writeStoredAuth({
+            accessToken: data.accessToken,
+            user: data.user,
+            session: data.session,
+          });
         }
 
-        // Handle Supabase's obfuscated duplicate-email response cleanly when
-        // email confirmations are enabled (identities array is empty).
-        if (
-          data.user &&
-          Array.isArray(data.user.identities) &&
-          data.user.identities.length === 0
-        ) {
-          return {
-            error:
-              "An account with this email already exists. Try logging in instead.",
-          };
-        }
-
-        const needsVerification = Boolean(data.user && !data.session);
-        return { error: null, needsVerification };
+        return {
+          error: null,
+          needsVerification: Boolean(data.needsVerification),
+        };
       } catch (err) {
         return {
           error: formatAuthError(
@@ -189,35 +210,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
 
   const signOut = React.useCallback(async (): Promise<AuthResult> => {
-    if (!supabase) {
-      setSession(null);
-      setIsPasswordRecovery(false);
-      return { error: null };
-    }
     try {
-      const { error } = await supabase.auth.signOut();
-      if (error) {
-        return { error: formatAuthError(error.message) };
-      }
-      setSession(null);
-      setIsPasswordRecovery(false);
-      return { error: null };
-    } catch (err) {
-      return {
-        error: formatAuthError(
-          err instanceof Error ? err.message : "Unable to sign out right now.",
-        ),
-      };
+      await logoutApi(accessToken);
+    } catch {
+      // Clear local session even if backend logout fails
     }
-  }, []);
+    setUser(null);
+    setSession(null);
+    setAccessToken(null);
+    setIsPasswordRecovery(false);
+    writeStoredAuth(null);
+    return { error: null };
+  }, [accessToken]);
 
   const resetPassword = React.useCallback(
     async (email: string): Promise<AuthResult> => {
       if (!supabase) {
         return {
-          error:
-            supabaseConfigError ??
-            "Authentication service is not configured yet.",
+          error: "Password reset is not available right now.",
         };
       }
 
@@ -248,9 +258,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     async (newPassword: string): Promise<AuthResult> => {
       if (!supabase) {
         return {
-          error:
-            supabaseConfigError ??
-            "Authentication service is not configured yet.",
+          error: "Password update is not available right now.",
         };
       }
 
@@ -281,11 +289,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const value = React.useMemo<AuthContextValue>(
     () => ({
-      user: session?.user ?? null,
+      user,
       session,
       loading,
-      isConfigured: isSupabaseConfigured,
-      configError: supabaseConfigError,
+      isConfigured: true,
+      configError: null,
       isPasswordRecovery,
       signIn,
       signUp,
@@ -295,6 +303,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       clearPasswordRecovery,
     }),
     [
+      user,
       session,
       loading,
       isPasswordRecovery,

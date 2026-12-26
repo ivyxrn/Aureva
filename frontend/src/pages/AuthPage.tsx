@@ -50,8 +50,6 @@ export function AuthPage({ initialMode }: AuthPageProps) {
   const {
     user,
     loading,
-    isConfigured,
-    configError,
     isPasswordRecovery,
     signIn,
     signUp,
@@ -94,14 +92,6 @@ export function AuthPage({ initialMode }: AuthPageProps) {
 
     const formEl = e.currentTarget;
     const trimmedEmail = email.trim();
-
-    if (!isConfigured) {
-      setError(
-        configError ??
-          "Authentication service is not configured. Please check your environment settings.",
-      );
-      return;
-    }
 
     if (!trimmedEmail) {
       setError("Please enter your email address.");
@@ -264,16 +254,6 @@ export function AuthPage({ initialMode }: AuthPageProps) {
                   </TransitionLink>
                 );
               })}
-            </div>
-          )}
-
-          {!isConfigured && configError && !error && (
-            <div
-              role="alert"
-              className="mt-5 flex items-start gap-2.5 rounded-2xl border border-destructive/30 bg-destructive/10 px-4 py-3 text-xs leading-relaxed text-destructive"
-            >
-              <AlertCircle className="mt-0.5 size-4 shrink-0" />
-              <p>{configError}</p>
             </div>
           )}
 
@@ -487,7 +467,7 @@ export function AuthPage({ initialMode }: AuthPageProps) {
 
             <button
               type="submit"
-              disabled={submitting || !isConfigured}
+              disabled={submitting}
               className="mt-2 w-full rounded-full bg-foreground py-3.5 text-[11px] font-medium uppercase tracking-[0.24em] text-primary-foreground shadow-[0_10px_28px_rgba(29,25,22,0.18)] outline-none transition-[transform,opacity] duration-300 hover:-translate-y-0.5 hover:opacity-92 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"
             >
               {submitting

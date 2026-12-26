@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Bell, ChevronDown, LogOut, Menu, X } from "lucide-react";
+import { ChevronDown, LogOut, Menu, X } from "lucide-react";
 import { TransitionLink, useClipReveal } from "@/components/transition/ClipRevealRouter";
 import { useAuth } from "@/context/AuthContext";
 import { cn } from "@/lib/utils";
@@ -24,7 +24,6 @@ export function DashboardNavbar({
 }: DashboardNavbarProps) {
   const [mobileOpen, setMobileOpen] = React.useState(false);
   const [profileOpen, setProfileOpen] = React.useState(false);
-  const [notifNote, setNotifNote] = React.useState(false);
   const [signingOut, setSigningOut] = React.useState(false);
   const [signOutError, setSignOutError] = React.useState<string | null>(null);
   const menuRef = React.useRef<HTMLDivElement | null>(null);
@@ -51,7 +50,6 @@ export function DashboardNavbar({
     const onOutside = (e: MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
         setProfileOpen(false);
-        setNotifNote(false);
       }
     };
     document.addEventListener("mousedown", onOutside);
@@ -119,26 +117,13 @@ export function DashboardNavbar({
           })}
         </nav>
 
-        {/* Right: Notification Bell & Profile Pill */}
+        {/* Right: Profile Pill */}
         <div ref={menuRef} className="relative flex items-center gap-2.5 sm:gap-3.5">
-          <button
-            type="button"
-            aria-label="Notifications"
-            onClick={() => {
-              setNotifNote((prev) => !prev);
-              setProfileOpen(false);
-            }}
-            className="inline-flex size-9 items-center justify-center rounded-full border border-[#1E1A16]/12 bg-white/55 text-[#1E1A16] outline-none transition-colors hover:bg-white/85 focus-visible:ring-1 focus-visible:ring-ring"
-          >
-            <Bell className="size-4 stroke-[1.6]" />
-          </button>
-
           <button
             type="button"
             aria-expanded={profileOpen}
             onClick={() => {
               setProfileOpen((prev) => !prev);
-              setNotifNote(false);
             }}
             className="hidden items-center gap-2 rounded-full border border-[#1E1A16]/10 bg-white/60 py-1 pl-1 pr-3 text-[13px] font-medium text-[#1E1A16] outline-none transition-colors hover:bg-white/85 focus-visible:ring-1 focus-visible:ring-ring sm:inline-flex"
           >
@@ -162,19 +147,6 @@ export function DashboardNavbar({
               <Menu className="size-5 stroke-[1.6]" />
             )}
           </button>
-
-          {notifNote && (
-            <div
-              role="status"
-              className="absolute right-0 top-12 w-60 rounded-2xl border border-white/80 bg-[#FBF8F3]/95 p-4 text-xs leading-relaxed text-[#5A5147] shadow-[0_14px_38px_rgba(32,26,20,0.12)] backdrop-blur-xl"
-            >
-              <p className="font-medium text-[#1E1A16]">No new notifications</p>
-              <p className="mt-1">
-                Styling alerts and weather suggestions appear here once live sync is
-                enabled.
-              </p>
-            </div>
-          )}
 
           {profileOpen && (
             <div className="absolute right-0 top-12 w-56 overflow-hidden rounded-2xl border border-white/80 bg-[#FBF8F3]/95 p-1.5 text-xs shadow-[0_14px_38px_rgba(32,26,20,0.12)] backdrop-blur-xl">
