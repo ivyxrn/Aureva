@@ -59,5 +59,13 @@ export function WardrobeCategoryIcon({
           <path d="m12.3 13 1.5-1.1" />
         </svg>
       );
+    case "accessories":
+    case "other":
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+          <path d="M8 9V7a4 4 0 0 1 8 0v2" />
+          <rect x="4" y="9" width="16" height="11" rx="2.5" />
+        </svg>
+      );
   }
 }

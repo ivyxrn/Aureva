@@ -27,6 +27,7 @@ export interface SignUpProfileMetadata {
 interface AuthContextValue {
   user: User | null;
   session: Session | null;
+  accessToken: string | null;
   loading: boolean;
   isConfigured: boolean;
   configError: string | null;
@@ -291,6 +292,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     () => ({
       user,
       session,
+      accessToken,
       loading,
       isConfigured: true,
       configError: null,
@@ -305,6 +307,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [
       user,
       session,
+      accessToken,
       loading,
       isPasswordRecovery,
       signIn,

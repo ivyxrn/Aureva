@@ -50,3 +50,17 @@ export const supabase = createClient(supabaseUrl, supabaseKey, {
   },
 });
 
+export function createUserSupabaseClient(accessToken) {
+  return createClient(supabaseUrl, supabaseKey, {
+    global: {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    },
+    auth: {
+      autoRefreshToken: false,
+      persistSession: false,
+    },
+  });
+}
+

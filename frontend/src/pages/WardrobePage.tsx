@@ -13,12 +13,17 @@ import {
 } from "lucide-react";
 import { DashboardNavbar } from "@/components/dashboard/DashboardNavbar";
 import { StudioBackdrop } from "@/components/dashboard/StudioBackdrop";
+import {
+  AddItemsModal,
+  mapApiItemToWardrobeItem,
+} from "@/components/wardrobe/AddItemsModal";
 import { LiquidHeart } from "@/components/wardrobe/LiquidHeart";
 import { WardrobeDetailModal } from "@/components/wardrobe/WardrobeDetailModal";
 import { WardrobeCategoryIcon } from "@/components/wardrobe/WardrobeIcons";
 import { WardrobeProductCard } from "@/components/wardrobe/WardrobeProductCard";
 import { useClipReveal } from "@/components/transition/ClipRevealRouter";
 import { useAuth } from "@/context/AuthContext";
+import { deleteWardrobeItemApi, fetchWardrobeItemsApi } from "@/lib/api";
 import { getUserDisplayName } from "@/lib/authDisplay";
 import {
   addUserFavorite,
@@ -26,9 +31,7 @@ import {
   removeUserFavorite,
 } from "@/lib/favoritesService";
 import {
-  GARMENT_CATEGORY_COUNT,
   WARDROBE_CATEGORIES,
-  WARDROBE_ITEMS,
   type WardrobeCategoryId,
   type WardrobeGarmentCategory,
   type WardrobeItem,
@@ -116,7 +119,7 @@ function BentoGarmentTile({
       )}
 
       <motion.img
-        src={item.image}
+        src={item.thumbnailUrl || item.image}
         alt={item.name}
         draggable={false}
         animate={
@@ -229,7 +232,9 @@ export function WardrobePage() {
   const { navigateWithReveal } = useClipReveal();
   const prefersReduced = useReducedMotion();
 
-  const [items, setItems] = React.useState<WardrobeItem[]>(WARDROBE_ITEMS);
+  const [items, setItems] = React.useState<WardrobeItem[]>([]);
+  const [itemsLoading, setItemsLoading] = React.useState(true);
+  const [itemsError, setItemsError] = React.useState<string | null>(null);
   const [selectedCategory, setSelectedCategory] =
     React.useState<WardrobeCategoryId>("all");
   const [searchQuery, setSearchQuery] = React.useState("");
@@ -240,7 +245,7 @@ export function WardrobePage() {
   const [favsLoading, setFavsLoading] = React.useState(false);
   const [favsError, setFavsError] = React.useState<string | null>(null);
   const [activeItem, setActiveItem] = React.useState<WardrobeItem | null>(null);
-  const [addNoticeOpen, setAddNoticeOpen] = React.useState(false);
+  const [addModalOpen, setAddModalOpen] = React.useState(false);
   const [pendingDeletes, setPendingDeletes] = React.useState<PendingDelete[]>([]);
   const deleteTimersRef = React.useRef<
     Map<string, { showTimer?: number; expireTimer?: number }>
@@ -253,15 +258,41 @@ export function WardrobePage() {
     favouritesRef.current = favourites;
   }, [favourites]);
 
-  const { user } = useAuth();
+  const { user, accessToken } = useAuth();
   const userId = user?.id ?? null;
   const username = getUserDisplayName(user);
 
-  // Load authenticated user's persisted favourites from Supabase and clear
-  // any previous user's in-memory state immediately on logout or account switch.
+  const loadWardrobeItems = React.useCallback(async () => {
+    if (!accessToken) {
+      setItems([]);
+      setItemsLoading(false);
+      setItemsError(null);
+      return;
+    }
+
+    setItemsLoading(true);
+    setItemsError(null);
+    try {
+      const { items: apiItems } = await fetchWardrobeItemsApi(accessToken);
+      setItems(apiItems.map(mapApiItemToWardrobeItem));
+    } catch (err) {
+      setItemsError(
+        err instanceof Error
+          ? err.message
+          : "Unable to load your wardrobe right now.",
+      );
+    } finally {
+      setItemsLoading(false);
+    }
+  }, [accessToken]);
+
+  // Load authenticated user's wardrobe items & persisted favourites from Supabase
   React.useEffect(() => {
     inFlightFavsRef.current.clear();
-    if (!userId) {
+    if (!userId || !accessToken) {
+      setItems([]);
+      setItemsLoading(false);
+      setItemsError(null);
       setFavourites(new Set());
       setFavsLoading(false);
       setFavsError(null);
@@ -271,6 +302,7 @@ export function WardrobePage() {
     }
 
     let cancelled = false;
+    void loadWardrobeItems();
     setFavourites(new Set());
     setFavsLoading(true);
     setFavsError(null);
@@ -285,7 +317,7 @@ export function WardrobePage() {
     return () => {
       cancelled = true;
     };
-  }, [userId]);
+  }, [userId, accessToken, loadWardrobeItems]);
 
   // Clean up all pending timers on unmount
   React.useEffect(() => {
@@ -360,7 +392,11 @@ export function WardrobePage() {
       deleteTimersRef.current.delete(id);
 
       const wasFavourite = favouritesRef.current.has(id);
-      setPendingDeletes((prev) => prev.filter((p) => p.id !== id));
+      let deletedItemSnapshot: WardrobeItem | undefined;
+      setPendingDeletes((prev) => {
+        deletedItemSnapshot = prev.find((p) => p.id === id)?.item;
+        return prev.filter((p) => p.id !== id);
+      });
       setItems((prev) => prev.filter((i) => i.id !== id));
       setFavourites((prev) => {
         if (!prev.has(id)) return prev;
@@ -369,12 +405,25 @@ export function WardrobePage() {
         return next;
       });
 
+      if (accessToken) {
+        void deleteWardrobeItemApi(accessToken, id).catch((err) => {
+          if (deletedItemSnapshot) {
+            setItems((prev) => [deletedItemSnapshot!, ...prev]);
+          }
+          showTransientFavError(
+            err instanceof Error
+              ? err.message
+              : "Could not delete item from wardrobe.",
+          );
+        });
+      }
+
       // Clean up persisted favourite once the 5-second undo window expires.
       if (userId && wasFavourite) {
         void removeUserFavorite(userId, id);
       }
     },
-    [userId],
+    [userId, accessToken, showTransientFavError],
   );
 
   const handleDeleteItem = React.useCallback(
@@ -466,6 +515,11 @@ export function WardrobePage() {
     [visibleItems, favourites],
   );
 
+  const activeCategoryCount = React.useMemo(
+    () => new Set(visibleItems.map((i) => i.category)).size,
+    [visibleItems],
+  );
+
   const filteredItems = React.useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return categoryItems.filter((item) => {
@@ -478,7 +532,7 @@ export function WardrobePage() {
         return false;
       }
       if (!q) return true;
-      const haystack = `${item.name} ${item.subcategory} ${item.colorName} ${item.fabric} ${item.season} ${item.tags.join(" ")}`.toLowerCase();
+      const haystack = `${item.name} ${item.category} ${item.subcategory} ${item.colorName} ${item.fabric} ${item.season} ${item.brand ?? ""} ${item.pattern ?? ""} ${item.style ?? ""} ${item.tags.join(" ")}`.toLowerCase();
       return haystack.includes(q);
     });
   }, [categoryItems, searchQuery, seasonFilter, favourites]);
@@ -544,7 +598,7 @@ export function WardrobePage() {
             <div className="flex flex-col items-center px-1">
               <WardrobeCategoryIcon id="all" className="size-4 text-[#4B433B]" />
               <span className="mt-1.5 font-editorial text-[26px] font-medium leading-none text-[#1E1A16]">
-                {visibleItems.length}
+                {itemsLoading ? "–" : visibleItems.length}
               </span>
               <span className="mt-1 text-[10.5px] text-[#665C51]">
                 Total Items
@@ -565,7 +619,7 @@ export function WardrobePage() {
                 <path d="M12 10.5 4.2 15.8A1.2 1.2 0 0 0 4.9 18h14.2a1.2 1.2 0 0 0 .7-2.2L12 10.5Z" />
               </svg>
               <span className="mt-1.5 font-editorial text-[26px] font-medium leading-none text-[#1E1A16]">
-                {GARMENT_CATEGORY_COUNT}
+                {itemsLoading ? "–" : activeCategoryCount}
               </span>
               <span className="mt-1 text-[10.5px] text-[#665C51]">
                 Categories
@@ -664,7 +718,7 @@ export function WardrobePage() {
               type="button"
               whileHover={prefersReduced ? undefined : { y: -2 }}
               whileTap={prefersReduced ? undefined : { scale: 0.98 }}
-              onClick={() => setAddNoticeOpen(true)}
+              onClick={() => setAddModalOpen(true)}
               className="inline-flex items-center gap-2 rounded-full bg-[#535B3D] px-7 py-3 text-[13px] font-medium tracking-wide text-[#F9F5EE] shadow-[0_10px_24px_rgba(68,74,48,0.28)] outline-none transition-colors hover:bg-[#464D33] focus-visible:ring-2 focus-visible:ring-[#535B3D] focus-visible:ring-offset-2"
             >
               <Plus className="size-4 stroke-[2]" />
@@ -696,7 +750,7 @@ export function WardrobePage() {
               <div className="flex flex-wrap items-baseline gap-2.5">
                 <h2 className="font-editorial text-[30px] font-normal leading-tight tracking-tight text-[#1E1A16] sm:text-[34px]">
                   {selectedCategory === "all"
-                    ? "Summer Wardrobe Essentials"
+                    ? "Your Wardrobe Archive"
                     : activeCategoryMeta.label}
                 </h2>
                 <span className="text-[13px] font-medium text-[#6C6155]">
@@ -848,7 +902,75 @@ export function WardrobePage() {
 
           {/* ── Dynamic Wardrobe Content Area ── */}
           <div className="mt-5 flex-1">
-            <AnimatePresence mode="wait">
+            {itemsLoading ? (
+              <div
+                aria-label="Loading wardrobe items"
+                className="grid grid-cols-2 gap-3.5 sm:grid-cols-3 sm:gap-4 xl:grid-cols-4"
+              >
+                {Array.from({ length: 8 }).map((_, idx) => (
+                  <div
+                    key={idx}
+                    className="flex flex-col rounded-[22px] border border-white/75 bg-white/45 p-4 shadow-sm"
+                  >
+                    <div className="aspect-[4/4.2] w-full animate-pulse rounded-2xl bg-[#1E1A16]/8" />
+                    <div className="mt-3 h-3 w-16 animate-pulse rounded bg-[#1E1A16]/8" />
+                    <div className="mt-1.5 h-4 w-28 animate-pulse rounded bg-[#1E1A16]/10" />
+                  </div>
+                ))}
+              </div>
+            ) : itemsError ? (
+              <div className="flex min-h-[300px] flex-col items-center justify-center rounded-[22px] border border-[#7A2E2A]/20 bg-[#FAF1EE]/75 p-8 text-center">
+                <p className="font-editorial text-[24px] text-[#1E1A16]">
+                  Could not load your wardrobe
+                </p>
+                <p className="mt-1.5 max-w-[38ch] text-sm text-[#7A2E2A]">
+                  {itemsError}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void loadWardrobeItems()}
+                  className="mt-5 rounded-full bg-[#535B3D] px-6 py-2.5 text-[12.5px] font-medium text-[#FBF7F0] transition-colors hover:bg-[#464D33]"
+                >
+                  Try Again
+                </button>
+              </div>
+            ) : visibleItems.length === 0 ? (
+              <motion.div
+                key="wardrobe-empty"
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                className="flex min-h-[340px] flex-col items-center justify-center rounded-[22px] border border-dashed border-[#1E1A16]/16 bg-white/30 p-8 text-center"
+              >
+                <p className="font-editorial text-[28px] text-[#1E1A16]">
+                  Your wardrobe is waiting.
+                </p>
+                <p className="mt-2 max-w-[40ch] text-sm leading-relaxed text-[#5B5248]">
+                  Start building your personal style archive by adding your first
+                  clothing items.
+                </p>
+                <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setAddModalOpen(true)}
+                    className="inline-flex items-center gap-2 rounded-full bg-[#535B3D] px-6 py-3 text-[13px] font-medium text-[#FBF7F0] shadow-[0_10px_24px_rgba(68,74,48,0.24)] transition-colors hover:bg-[#464D33]"
+                  >
+                    <Plus className="size-4 stroke-[2]" />
+                    Add Your First Item
+                  </button>
+                  {pendingDeletes.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => handleUndoDelete()}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-[#535B3D]/30 bg-white/80 px-5 py-3 text-[13px] font-medium text-[#1E1A16] transition-colors hover:bg-white"
+                    >
+                      <RotateCcw className="size-3.5" />
+                      Undo
+                    </button>
+                  )}
+                </div>
+              </motion.div>
+            ) : (
+              <AnimatePresence mode="wait">
               {showBentoOverview ? (
                 /* 1) ALL ITEMS: Organized Category Bento Overview (matches reference blueprint) */
                 <motion.div
@@ -1011,6 +1133,7 @@ export function WardrobePage() {
                 </motion.div>
               )}
             </AnimatePresence>
+            )}
           </div>
         </motion.section>
       </main>
@@ -1105,53 +1228,20 @@ export function WardrobePage() {
         onClose={() => setActiveItem(null)}
       />
 
-      {/* Preview Notice for "+ Add New Item" (Backend Upload Coming Soon) */}
-      <AnimatePresence>
-        {addNoticeOpen && (
-          <motion.div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Add new item"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            onClick={() => setAddNoticeOpen(false)}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-[#231D17]/30 p-4 backdrop-blur-[6px]"
-          >
-            <motion.div
-              initial={prefersReduced ? { opacity: 0 } : { opacity: 0, y: 16, scale: 0.96 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={prefersReduced ? { opacity: 0 } : { opacity: 0, y: 10, scale: 0.97 }}
-              transition={{ duration: 0.25, ease: [0.22, 1, 0.36, 1] }}
-              onClick={(e) => e.stopPropagation()}
-              className="relative w-full max-w-[400px] rounded-[24px] border border-white/85 bg-[#FBF7F0]/95 p-6 shadow-[0_26px_64px_rgba(28,22,16,0.24)] backdrop-blur-2xl"
-            >
-              <button
-                type="button"
-                onClick={() => setAddNoticeOpen(false)}
-                aria-label="Close dialog"
-                className="absolute right-4 top-4 inline-flex size-8 items-center justify-center rounded-full text-[#5A5147] hover:bg-[#1E1A16]/8 hover:text-[#1E1A16]"
-              >
-                <X className="size-4" />
-              </button>
-              <h3 className="font-editorial text-[28px] leading-tight text-[#1E1A16]">
-                Add to Your Archive
-              </h3>
-              <p className="mt-2 text-sm leading-relaxed text-[#4C443B]">
-                Uploading your own garments and auto-cutting backgrounds will be
-                available once wardrobe cloud sync is connected.
-              </p>
-              <button
-                type="button"
-                onClick={() => setAddNoticeOpen(false)}
-                className="mt-5 w-full rounded-full bg-[#535B3D] py-2.5 text-[13px] font-medium text-[#FBF7F0] transition-colors hover:bg-[#464D33]"
-              >
-                Got it
-              </button>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      {/* Add Items Workflow Modal (Camera Capture + Multi-Upload + Batch Metadata) */}
+      <AddItemsModal
+        open={addModalOpen}
+        accessToken={accessToken}
+        defaultCategory={
+          selectedCategory === "all"
+            ? "tops"
+            : (selectedCategory as WardrobeGarmentCategory)
+        }
+        onClose={() => setAddModalOpen(false)}
+        onItemsSaved={(savedItems) => {
+          setItems((prev) => [...savedItems, ...prev]);
+        }}
+      />
     </div>
   );
 }

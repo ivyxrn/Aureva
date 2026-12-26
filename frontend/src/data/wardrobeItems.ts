@@ -4,7 +4,9 @@ export type WardrobeCategoryId =
   | "jackets"
   | "bottoms"
   | "dresses"
-  | "shoes";
+  | "shoes"
+  | "accessories"
+  | "other";
 
 export type WardrobeGarmentCategory = Exclude<WardrobeCategoryId, "all">;
 
@@ -17,6 +19,50 @@ export interface WardrobeCategoryMeta {
   subtitle: string;
 }
 
+export interface AddItemCategoryOption {
+  id: WardrobeGarmentCategory;
+  label: string;
+  subcategories: string[];
+}
+
+export const ADD_ITEM_CATEGORIES: AddItemCategoryOption[] = [
+  {
+    id: "tops",
+    label: "Tops / Shirts / T-shirts",
+    subcategories: ["Top", "Shirt", "T-shirt", "Tank", "Blouse", "Corset"],
+  },
+  {
+    id: "jackets",
+    label: "Jackets / Hoodies",
+    subcategories: ["Jacket", "Hoodie", "Blazer", "Coat", "Cardigan"],
+  },
+  {
+    id: "bottoms",
+    label: "Pants / Jeans / Skirts",
+    subcategories: ["Pants", "Trousers", "Jeans", "Skirt", "Shorts"],
+  },
+  {
+    id: "dresses",
+    label: "Dresses",
+    subcategories: ["Dress", "Mini Dress", "Midi Dress", "Maxi Dress"],
+  },
+  {
+    id: "shoes",
+    label: "Shoes",
+    subcategories: ["Shoes", "Sneakers", "Boots", "Heels", "Sandals"],
+  },
+  {
+    id: "accessories",
+    label: "Accessories",
+    subcategories: ["Bag", "Belt", "Hat", "Scarf", "Jewellery"],
+  },
+  {
+    id: "other",
+    label: "Other",
+    subcategories: ["Other"],
+  },
+];
+
 export interface WardrobeItem {
   id: string;
   name: string;
@@ -25,8 +71,13 @@ export interface WardrobeItem {
   colorName: string;
   swatchHex: string;
   fabric: string;
-  season: WardrobeSeasonTag;
+  season: WardrobeSeasonTag | string;
   image: string;
+  thumbnailUrl?: string;
+  pattern?: string;
+  style?: string;
+  occasion?: string[];
+  brand?: string;
   note: string;
   tags: string[];
 }

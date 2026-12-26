@@ -156,7 +156,7 @@ export const WardrobeProductCard = React.forwardRef<
               className="pointer-events-none absolute inset-5 rounded-full bg-[#FFFDF8]/75 blur-xl transition-opacity duration-300 group-hover:opacity-90 sm:opacity-0"
             />
             <motion.img
-              src={item.image}
+              src={item.thumbnailUrl || item.image}
               alt={item.name}
               draggable={false}
               animate={
