@@ -8,7 +8,6 @@ const DASH_NAV_ITEMS = [
   { key: "home", label: "Home" },
   { key: "wardrobe", label: "Wardrobe" },
   { key: "looks", label: "Looks" },
-  { key: "about", label: "About" },
 ] as const;
 
 interface DashboardNavbarProps {
@@ -77,23 +76,6 @@ export function DashboardNavbar({
         >
           {DASH_NAV_ITEMS.map((item) => {
             const isActive = activeTab === item.key;
-            if (item.key === "about") {
-              return (
-                <TransitionLink
-                  key={item.key}
-                  to="/#about"
-                  direction="collapse"
-                  className="group relative py-1 text-[13px] font-medium text-[#5A5147] outline-none transition-colors hover:text-[#1E1A16]"
-                >
-                  {item.label}
-                  <span
-                    aria-hidden="true"
-                    className="absolute inset-x-0 -bottom-0.5 h-[1.5px] origin-left scale-x-0 bg-[#1E1A16] transition-transform duration-300 group-hover:scale-x-100"
-                  />
-                </TransitionLink>
-              );
-            }
-
             return (
               <button
                 key={item.key}
@@ -183,33 +165,22 @@ export function DashboardNavbar({
           aria-label="Mobile dashboard navigation"
           className="mx-auto mt-2.5 flex max-w-[1420px] flex-col divide-y divide-[#1E1A16]/10 rounded-2xl border border-white/75 bg-[#FBF8F3]/90 px-5 py-2 shadow-[0_16px_40px_rgba(36,28,22,0.12)] backdrop-blur-xl md:hidden"
         >
-          {DASH_NAV_ITEMS.map((item) =>
-            item.key === "about" ? (
-              <TransitionLink
-                key={item.key}
-                to="/#about"
-                direction="collapse"
-                className="py-3 text-sm font-medium text-[#5A5147]"
-              >
-                {item.label}
-              </TransitionLink>
-            ) : (
-              <button
-                key={item.key}
-                type="button"
-                onClick={(e) => {
-                  onTabChange(item.key, e.currentTarget);
-                  setMobileOpen(false);
-                }}
-                className={cn(
-                  "py-3 text-left text-sm font-medium",
-                  activeTab === item.key ? "text-[#1E1A16]" : "text-[#5A5147]",
-                )}
-              >
-                {item.label}
-              </button>
-            ),
-          )}
+          {DASH_NAV_ITEMS.map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              onClick={(e) => {
+                onTabChange(item.key, e.currentTarget);
+                setMobileOpen(false);
+              }}
+              className={cn(
+                "py-3 text-left text-sm font-medium",
+                activeTab === item.key ? "text-[#1E1A16]" : "text-[#5A5147]",
+              )}
+            >
+              {item.label}
+            </button>
+          ))}
           <button
             type="button"
             disabled={signingOut}
