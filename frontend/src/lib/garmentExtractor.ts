@@ -12,6 +12,7 @@ export interface CutoutQualityReport {
   fillRatio: number;
   aspectRatio: number;
   edgeClipRatio: number;
+  symmetryScore: number;
   warnings: string[];
   suggestedMode?: "flat-lay" | "worn";
 }
@@ -44,6 +45,38 @@ type SegformerPipeline = (
 ) => Promise<SegformerSegment[]>;
 
 let cachedSegformerPromise: Promise<SegformerPipeline> | null = null;
+type ImglyModule = typeof import("@imgly/background-removal");
+let cachedImglyPromise: Promise<ImglyModule> | null = null;
+
+function getImglyBaseConfig() {
+  return {
+    model: "isnet_fp16" as const,
+    device: "cpu" as const,
+    proxyToWorker: false,
+    output: {
+      format: "image/png" as const,
+      quality: 0.95,
+    },
+  };
+}
+
+/**
+ * Lazily loads and pre-warms @imgly/background-removal once per session so
+ * subsequent extractions reuse the cached ONNX/WASM engine without re-fetching.
+ */
+export function warmupBackgroundRemoval(): Promise<ImglyModule> {
+  if (!cachedImglyPromise) {
+    cachedImglyPromise = (async () => {
+      const mod = await import("@imgly/background-removal");
+      await mod.preload(getImglyBaseConfig());
+      return mod;
+    })().catch((err) => {
+      cachedImglyPromise = null;
+      throw err;
+    });
+  }
+  return cachedImglyPromise;
+}
 
 const HEAD_EXCLUDE_LABELS = new Set(["Face", "Hair"]);
 
@@ -175,36 +208,11 @@ function rasterizeMaskToSize(
   return out;
 }
 
-function isAspectRatioOutlier(
-  category: WardrobeGarmentCategory,
-  aspect: number,
-): boolean {
-  switch (category) {
-    case "tops":
-    case "jackets":
-      return aspect < 0.45 || aspect > 2.0;
-    case "bottoms":
-      return aspect < 0.28 || aspect > 1.4;
-    case "shoes":
-      return aspect < 0.8 || aspect > 3.5;
-    case "dresses":
-      return aspect < 0.2 || aspect > 1.2;
-    default:
-      return false;
-  }
-}
-
-/**
- * Post-extraction RGBA alpha mask validation & tiny-speck cleanup:
- * - Downsamples to max 256px for fast Connected Components Analysis (CCA)
- * - Removes tiny stray specks (< 2% of foreground area) from the full-res cutout
- * - Computes bounding-box fillRatio, edge clipping, and category aspect ratio
- * - Returns 3-state status: approved | needs_review | rejected
- */
 export async function validateAndCleanCutout(
   cutoutBlob: Blob,
-  category: WardrobeGarmentCategory,
+  _category: WardrobeGarmentCategory,
 ): Promise<{ cleanedBlob: Blob; report: CutoutQualityReport; skinRatio: number }> {
+  void _category;
   const loaded = await loadImageSource(cutoutBlob);
   try {
     const analysisMax = 256;
@@ -251,7 +259,7 @@ export async function validateAndCleanCutout(
     const skinRatio =
       initialOpaqueCount > 0 ? skinPixels / initialOpaqueCount : 0;
 
-    if (initialOpaqueCount < totalAnalysisPixels * 0.015) {
+    if (initialOpaqueCount < totalAnalysisPixels * 0.16) {
       return {
         cleanedBlob: cutoutBlob,
         skinRatio,
@@ -262,8 +270,9 @@ export async function validateAndCleanCutout(
           fillRatio: 0,
           aspectRatio: 0,
           edgeClipRatio: 0,
+          symmetryScore: 0,
           warnings: [
-            "No garment was detected in the cutout. Please try a clearer photo.",
+            "The garment must fill most of the photo. Please move closer or crop tightly around the garment.",
           ],
         },
       };
@@ -322,7 +331,7 @@ export async function validateAndCleanCutout(
     }
 
     components.sort((a, b) => b.length - a.length);
-    const majorThreshold = initialOpaqueCount * 0.02;
+    const majorThreshold = initialOpaqueCount * 0.05;
     const majorComponents = components.filter((c) => c.length >= majorThreshold);
     const speckComponents = components.filter((c) => c.length < majorThreshold);
 
@@ -373,6 +382,7 @@ export async function validateAndCleanCutout(
           fillRatio: 0,
           aspectRatio: 0,
           edgeClipRatio: 0,
+          symmetryScore: 0,
           warnings: ["No garment was detected in the cutout."],
         },
       };
@@ -381,67 +391,142 @@ export async function validateAndCleanCutout(
     const bboxWidth = maxX - minX + 1;
     const bboxHeight = maxY - minY + 1;
     const fillRatio = remainingOpaque / (bboxWidth * bboxHeight);
+    const bboxCoverage = (bboxWidth * bboxHeight) / totalAnalysisPixels;
     const aspectRatio = bboxWidth / bboxHeight;
     const perimeter = 2 * (bboxWidth + bboxHeight);
     const edgeClipRatio = perimeter > 0 ? edgeTouchCount / perimeter : 0;
 
+    // Horizontal mirror symmetry IoU within the trimmed bounding box (<0.5ms, 0 tokens)
+    let symIntersect = 0;
+    let symUnion = 0;
+    for (let y = minY; y <= maxY; y++) {
+      for (let x = minX; x <= maxX; x++) {
+        const mx = maxX - (x - minX);
+        const a = cleanedMask[y * aw + x] === 1;
+        const b = cleanedMask[y * aw + mx] === 1;
+        if (a || b) symUnion += 1;
+        if (a && b) symIntersect += 1;
+      }
+    }
+    const symmetryScore = symUnion > 0 ? symIntersect / symUnion : 1;
+    const largestComponentRatio =
+      majorComponents[0] && remainingOpaque > 0
+        ? majorComponents[0].length / remainingOpaque
+        : 0;
+
+    // Require garment to dominate the square frame and not be tiny/fragmented
+    if (
+      fillRatio < 0.30 ||
+      fillRatio > 0.96 ||
+      bboxCoverage < 0.35 ||
+      remainingOpaque < totalAnalysisPixels * 0.16
+    ) {
+      const reason =
+        fillRatio > 0.96
+          ? "Background could not be separated. Please try a clearer photo."
+          : "The garment is too small or incomplete in the frame. Please ensure the garment fills most of the photo.";
+      return {
+        cleanedBlob: cutoutBlob,
+        skinRatio,
+        report: {
+          status: "rejected",
+          majorComponentCount,
+          removedSpeckCount,
+          fillRatio,
+          aspectRatio,
+          edgeClipRatio,
+          symmetryScore,
+          warnings: [reason],
+        },
+      };
+    }
+
     const warnings: string[] = [];
 
-    if (majorComponentCount >= 2) {
+    if (majorComponentCount >= 2 && largestComponentRatio < 0.65) {
       warnings.push(
-        "Multiple disconnected parts detected (e.g., head or background clutter).",
-      );
-    }
-    if (fillRatio < 0.32) {
-      warnings.push(
-        "Cutout looks too sparse or hollow—try Worn / Selfie mode or a clearer photo.",
-      );
-    } else if (fillRatio > 0.92) {
-      warnings.push("Background may not have been removed cleanly.");
-    }
-    if (edgeClipRatio > 0.15) {
-      warnings.push("Garment appears cut off at the frame edge.");
-    }
-    if (isAspectRatioOutlier(category, aspectRatio)) {
-      warnings.push(
-        "Garment proportions look unusual for the selected category.",
+        "Multiple parts detected—check the preview before saving.",
       );
     }
 
-    // Apply tiny-speck cleanup onto the full-resolution cutout if specks were found
+    // Clean speck islands + fill enclosed interior holes + solidify garment alpha
+    // so white/light garments don't turn semi-transparent against light backgrounds
+    const fullCanvas = document.createElement("canvas");
+    fullCanvas.width = loaded.width;
+    fullCanvas.height = loaded.height;
+    const fullCtx = fullCanvas.getContext("2d", { willReadFrequently: true });
     let cleanedBlob = cutoutBlob;
-    if (removedSpeckCount > 0) {
-      const fullCanvas = document.createElement("canvas");
-      fullCanvas.width = loaded.width;
-      fullCanvas.height = loaded.height;
-      const fullCtx = fullCanvas.getContext("2d", { willReadFrequently: true });
-      if (fullCtx) {
-        fullCtx.drawImage(loaded.source, 0, 0, loaded.width, loaded.height);
-        const fullImg = fullCtx.getImageData(
-          0,
-          0,
-          loaded.width,
-          loaded.height,
-        );
-        const fullData = fullImg.data;
-        const sx = aw / loaded.width;
-        const sy = ah / loaded.height;
 
-        for (let y = 0; y < loaded.height; y++) {
-          const ay = Math.min(ah - 1, Math.floor(y * sy));
-          for (let x = 0; x < loaded.width; x++) {
-            const ax = Math.min(aw - 1, Math.floor(x * sx));
-            if (cleanedMask[ay * aw + ax] === 0) {
-              fullData[(y * loaded.width + x) * 4 + 3] = 0;
-            }
+    if (fullCtx) {
+      fullCtx.drawImage(loaded.source, 0, 0, loaded.width, loaded.height);
+      const fullImg = fullCtx.getImageData(
+        0,
+        0,
+        loaded.width,
+        loaded.height,
+      );
+      const fullData = fullImg.data;
+      const sx = aw / loaded.width;
+      const sy = ah / loaded.height;
+
+      // Flood-fill exterior background from the 4 borders on the analysis mask
+      // to detect enclosed interior holes inside the garment
+      const exteriorBg = new Uint8Array(totalAnalysisPixels);
+      const bgQueue = new Int32Array(totalAnalysisPixels);
+      let bgHead = 0;
+      let bgTail = 0;
+
+      const trySeedBg = (idx: number) => {
+        if (cleanedMask[idx] === 0 && exteriorBg[idx] === 0) {
+          exteriorBg[idx] = 1;
+          bgQueue[bgTail++] = idx;
+        }
+      };
+
+      for (let x = 0; x < aw; x++) {
+        trySeedBg(x);
+        trySeedBg((ah - 1) * aw + x);
+      }
+      for (let y = 0; y < ah; y++) {
+        trySeedBg(y * aw);
+        trySeedBg(y * aw + (aw - 1));
+      }
+
+      while (bgHead < bgTail) {
+        const curr = bgQueue[bgHead++]!;
+        const cx = curr % aw;
+        const cy = (curr - cx) / aw;
+        if (cx > 0) trySeedBg(curr - 1);
+        if (cx < aw - 1) trySeedBg(curr + 1);
+        if (cy > 0) trySeedBg(curr - aw);
+        if (cy < ah - 1) trySeedBg(curr + aw);
+      }
+
+      for (let y = 0; y < loaded.height; y++) {
+        const ay = Math.min(ah - 1, Math.floor(y * sy));
+        for (let x = 0; x < loaded.width; x++) {
+          const ax = Math.min(aw - 1, Math.floor(x * sx));
+          const aIdx = ay * aw + ax;
+          const pAlphaIdx = (y * loaded.width + x) * 4 + 3;
+          const curA = fullData[pAlphaIdx] ?? 0;
+
+          if (cleanedMask[aIdx] === 0) {
+            // If enclosed inside the garment (not reachable from outside border), fill solid
+            fullData[pAlphaIdx] = exteriorBg[aIdx] === 0 ? 255 : 0;
+          } else if (curA >= 130) {
+            // Solidify garment interior while keeping soft outer anti-aliased edge
+            fullData[pAlphaIdx] = 255;
+          } else if (curA < 25) {
+            fullData[pAlphaIdx] = 0;
           }
         }
-        fullCtx.putImageData(fullImg, 0, 0);
-        const reencoded = await new Promise<Blob | null>((resolve) => {
-          fullCanvas.toBlob((b) => resolve(b), "image/png", 0.95);
-        });
-        if (reencoded) cleanedBlob = reencoded;
       }
+
+      fullCtx.putImageData(fullImg, 0, 0);
+      const reencoded = await new Promise<Blob | null>((resolve) => {
+        fullCanvas.toBlob((b) => resolve(b), "image/png", 0.95);
+      });
+      if (reencoded) cleanedBlob = reencoded;
     }
 
     const status: ValidationStatus =
@@ -457,6 +542,7 @@ export async function validateAndCleanCutout(
         fillRatio,
         aspectRatio,
         edgeClipRatio,
+        symmetryScore,
         warnings,
       },
     };
@@ -598,9 +684,9 @@ async function extractWornGarment(
 
       const garmentRatio = foregroundPixels / totalPixels;
       const headRatio = faceOrHairPixels / totalPixels;
-      if (garmentRatio < 0.03 || (headRatio > 0.06 && garmentRatio < 0.05)) {
+      if (garmentRatio < 0.14 || (headRatio > 0.08 && garmentRatio < 0.22)) {
         throw new Error(
-          `No clear ${category} garment was detected. Only photos showing garments are accepted.`,
+          `The ${category} garment is too small in the frame. Please position the garment so it fills most of the photo.`,
         );
       }
 
@@ -674,13 +760,10 @@ async function extractFlatLayGarment(
   onProgress?: (p: ExtractionProgress) => void,
 ): Promise<GarmentExtractionResult> {
   onProgress?.({ stage: "Loading background removal engine...", progress: 15 });
-  const { removeBackground } = await import("@imgly/background-removal");
+  const { removeBackground } = await warmupBackgroundRemoval();
 
   const resultBlob = await removeBackground(preResizedBlob, {
-    output: {
-      format: "image/png",
-      quality: 0.92,
-    },
+    ...getImglyBaseConfig(),
     progress: (key: string, current: number, total: number) => {
       if (total > 0) {
         const pct = Math.min(
@@ -747,6 +830,310 @@ async function extractFlatLayGarment(
     report,
     effectiveMode: "flat-lay",
   };
+}
+
+/**
+ * Uses Gemini's garmentPolygon (normalized 0..1000 in the cropped image) to:
+ * 1) Erase any stray background clutter outside a 2.5% dilated polygon
+ * 2) Heal/restore missing interior or sunlit shoulder/chest garment pixels
+ *    from sourceCroppedBlob inside a 2.5% inset core polygon
+ */
+export async function applyGeminiPolygonGuidance(
+  cutoutBlob: Blob,
+  sourceCroppedBlob: Blob,
+  croppedPolygon?: Array<[number, number]> | null,
+): Promise<Blob> {
+  if (!croppedPolygon || croppedPolygon.length < 6) {
+    return cutoutBlob;
+  }
+
+  const [cutoutLoaded, sourceLoaded] = await Promise.all([
+    loadImageSource(cutoutBlob),
+    loadImageSource(sourceCroppedBlob),
+  ]);
+
+  try {
+    const w = cutoutLoaded.width;
+    const h = cutoutLoaded.height;
+
+    const outCanvas = document.createElement("canvas");
+    outCanvas.width = w;
+    outCanvas.height = h;
+    const outCtx = outCanvas.getContext("2d", { willReadFrequently: true });
+    if (!outCtx) return cutoutBlob;
+    outCtx.drawImage(cutoutLoaded.source, 0, 0, w, h);
+    const outImg = outCtx.getImageData(0, 0, w, h);
+    const outData = outImg.data;
+
+    const srcCanvas = document.createElement("canvas");
+    srcCanvas.width = w;
+    srcCanvas.height = h;
+    const srcCtx = srcCanvas.getContext("2d", { willReadFrequently: true });
+    if (!srcCtx) return cutoutBlob;
+    srcCtx.drawImage(sourceLoaded.source, 0, 0, w, h);
+    const srcData = srcCtx.getImageData(0, 0, w, h).data;
+
+    const tracePolygon = (ctx: CanvasRenderingContext2D) => {
+      ctx.beginPath();
+      croppedPolygon.forEach(([py, px], idx) => {
+        const x = (px / 1000) * w;
+        const y = (py / 1000) * h;
+        if (idx === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.closePath();
+    };
+
+    // 1. Outer mask (polygon + 2.5% outward margin)
+    const outerCanvas = document.createElement("canvas");
+    outerCanvas.width = w;
+    outerCanvas.height = h;
+    const outerCtx = outerCanvas.getContext("2d", { willReadFrequently: true });
+    if (!outerCtx) return cutoutBlob;
+    tracePolygon(outerCtx);
+    outerCtx.fillStyle = "#ffffff";
+    outerCtx.fill();
+    outerCtx.lineJoin = "round";
+    outerCtx.lineWidth = Math.max(4, Math.round(Math.min(w, h) * 0.05));
+    outerCtx.strokeStyle = "#ffffff";
+    outerCtx.stroke();
+    const outerData = outerCtx.getImageData(0, 0, w, h).data;
+
+    // 2. Inner core mask (polygon inset by ~2.5% so outer edge stays clean)
+    const innerCanvas = document.createElement("canvas");
+    innerCanvas.width = w;
+    innerCanvas.height = h;
+    const innerCtx = innerCanvas.getContext("2d", { willReadFrequently: true });
+    if (!innerCtx) return cutoutBlob;
+    tracePolygon(innerCtx);
+    innerCtx.fillStyle = "#ffffff";
+    innerCtx.fill();
+    innerCtx.globalCompositeOperation = "destination-out";
+    innerCtx.lineJoin = "round";
+    innerCtx.lineWidth = Math.max(4, Math.round(Math.min(w, h) * 0.045));
+    innerCtx.strokeStyle = "#ffffff";
+    innerCtx.stroke();
+    innerCtx.globalCompositeOperation = "source-over";
+    const innerData = innerCtx.getImageData(0, 0, w, h).data;
+
+    for (let i = 0; i < w * h; i++) {
+      const idx = i * 4;
+      const inOuter = (outerData[idx + 3] ?? 0) > 127;
+      const inInner = (innerData[idx + 3] ?? 0) > 127;
+
+      if (!inOuter) {
+        outData[idx + 3] = 0;
+      } else if (inInner && (outData[idx + 3] ?? 0) < 220) {
+        // Restore missing/eroded garment pixels from original cropped image
+        outData[idx] = srcData[idx] ?? outData[idx]!;
+        outData[idx + 1] = srcData[idx + 1] ?? outData[idx + 1]!;
+        outData[idx + 2] = srcData[idx + 2] ?? outData[idx + 2]!;
+        outData[idx + 3] = 255;
+      }
+    }
+
+    outCtx.putImageData(outImg, 0, 0);
+    const guided = await new Promise<Blob | null>((resolve) => {
+      outCanvas.toBlob((b) => resolve(b), "image/png", 0.95);
+    });
+    return guided ?? cutoutBlob;
+  } finally {
+    cutoutLoaded.cleanup();
+    sourceLoaded.cleanup();
+  }
+}
+
+/**
+ * Local zero-token symmetry healing for tops/jackets/bottoms/dresses:
+ * Mirrors the fuller side's alpha mask across the garment's vertical centerline
+ * (clipped to Gemini's outer polygon if available) and restores missing RGB
+ * pixels from sourceBlob.
+ */
+export async function healAsymmetricCutoutWithMirror(
+  cutoutBlob: Blob,
+  sourceBlob: Blob,
+  croppedPolygon?: Array<[number, number]> | null,
+): Promise<Blob> {
+  const [cutoutLoaded, sourceLoaded] = await Promise.all([
+    loadImageSource(cutoutBlob),
+    loadImageSource(sourceBlob),
+  ]);
+
+  try {
+    const w = cutoutLoaded.width;
+    const h = cutoutLoaded.height;
+
+    const outCanvas = document.createElement("canvas");
+    outCanvas.width = w;
+    outCanvas.height = h;
+    const outCtx = outCanvas.getContext("2d", { willReadFrequently: true });
+    if (!outCtx) return cutoutBlob;
+    outCtx.drawImage(cutoutLoaded.source, 0, 0, w, h);
+    const outImg = outCtx.getImageData(0, 0, w, h);
+    const outData = outImg.data;
+
+    const srcCanvas = document.createElement("canvas");
+    srcCanvas.width = w;
+    srcCanvas.height = h;
+    const srcCtx = srcCanvas.getContext("2d", { willReadFrequently: true });
+    if (!srcCtx) return cutoutBlob;
+    srcCtx.drawImage(sourceLoaded.source, 0, 0, w, h);
+    const srcData = srcCtx.getImageData(0, 0, w, h).data;
+
+    // Optional outer polygon bound so mirrored mask never spills outside garment
+    let outerData: Uint8ClampedArray | null = null;
+    if (croppedPolygon && croppedPolygon.length >= 6) {
+      const outerCanvas = document.createElement("canvas");
+      outerCanvas.width = w;
+      outerCanvas.height = h;
+      const outerCtx = outerCanvas.getContext("2d", { willReadFrequently: true });
+      if (outerCtx) {
+        outerCtx.beginPath();
+        croppedPolygon.forEach(([py, px], idx) => {
+          const x = (px / 1000) * w;
+          const y = (py / 1000) * h;
+          if (idx === 0) outerCtx.moveTo(x, y);
+          else outerCtx.lineTo(x, y);
+        });
+        outerCtx.closePath();
+        outerCtx.fillStyle = "#ffffff";
+        outerCtx.fill();
+        outerCtx.lineJoin = "round";
+        outerCtx.lineWidth = Math.max(4, Math.round(Math.min(w, h) * 0.05));
+        outerCtx.strokeStyle = "#ffffff";
+        outerCtx.stroke();
+        outerData = outerCtx.getImageData(0, 0, w, h).data;
+      }
+    }
+
+    // Find tight bounding box of existing opaque pixels
+    let minX = w;
+    let maxX = -1;
+    let minY = h;
+    let maxY = -1;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        if ((outData[(y * w + x) * 4 + 3] ?? 0) > 120) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+
+    if (maxX <= minX || maxY <= minY) return cutoutBlob;
+
+    // Mirror opaque mask across vertical center of the garment bounding box
+    for (let y = minY; y <= maxY; y++) {
+      for (let x = minX; x <= maxX; x++) {
+        const idx = (y * w + x) * 4;
+        if ((outData[idx + 3] ?? 0) >= 200) continue;
+        if (outerData && (outerData[idx + 3] ?? 0) <= 127) continue;
+
+        const mx = maxX - (x - minX);
+        const mAlpha = outData[(y * w + mx) * 4 + 3] ?? 0;
+        if (mAlpha >= 200) {
+          outData[idx] = srcData[idx] ?? outData[idx]!;
+          outData[idx + 1] = srcData[idx + 1] ?? outData[idx + 1]!;
+          outData[idx + 2] = srcData[idx + 2] ?? outData[idx + 2]!;
+          outData[idx + 3] = 255;
+        }
+      }
+    }
+
+    outCtx.putImageData(outImg, 0, 0);
+    const healed = await new Promise<Blob | null>((resolve) => {
+      outCanvas.toBlob((b) => resolve(b), "image/png", 0.95);
+    });
+    return healed ?? cutoutBlob;
+  } finally {
+    cutoutLoaded.cleanup();
+    sourceLoaded.cleanup();
+  }
+}
+
+/**
+ * Composites the sharp extracted garment cutout over a softly blurred version
+ * of the square-cropped background so the garment stays 100% crisp and intact
+ * with a clean studio depth-of-field look.
+ */
+export async function compositeGarmentOverBlurredBackground(
+  cutoutBlob: Blob,
+  sourceSquareBlob: Blob,
+): Promise<Blob> {
+  const [cutoutLoaded, sourceLoaded] = await Promise.all([
+    loadImageSource(cutoutBlob),
+    loadImageSource(sourceSquareBlob),
+  ]);
+
+  try {
+    const size = Math.max(sourceLoaded.width, sourceLoaded.height);
+    const canvas = document.createElement("canvas");
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return cutoutBlob;
+
+    // Draw softly blurred background (scaled slightly to avoid dark blur borders)
+    ctx.save();
+    ctx.filter = "blur(18px)";
+    const bleed = Math.round(size * 0.06);
+    ctx.drawImage(
+      sourceLoaded.source,
+      -bleed,
+      -bleed,
+      size + bleed * 2,
+      size + bleed * 2,
+    );
+    ctx.restore();
+
+    // Subtle warm studio veil so the blurred background recedes behind the garment
+    ctx.fillStyle = "rgba(239, 231, 219, 0.16)";
+    ctx.fillRect(0, 0, size, size);
+
+    // Draw sharp garment cutout centered on top
+    ctx.drawImage(cutoutLoaded.source, 0, 0, size, size);
+
+    const out = await new Promise<Blob | null>((resolve) => {
+      canvas.toBlob((b) => resolve(b), "image/png", 0.95);
+    });
+    return out ?? cutoutBlob;
+  } finally {
+    cutoutLoaded.cleanup();
+    sourceLoaded.cleanup();
+  }
+}
+
+export async function eraseClutterBoxesFromCutout(
+  cutoutBlob: Blob,
+  clutterBoxes: Array<[number, number, number, number]>,
+): Promise<Blob> {
+  if (!clutterBoxes || clutterBoxes.length === 0) return cutoutBlob;
+  const loaded = await loadImageSource(cutoutBlob);
+  try {
+    const canvas = document.createElement("canvas");
+    canvas.width = loaded.width;
+    canvas.height = loaded.height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return cutoutBlob;
+
+    ctx.drawImage(loaded.source, 0, 0, loaded.width, loaded.height);
+    for (const [ymin, xmin, ymax, xmax] of clutterBoxes) {
+      const x = Math.max(0, Math.floor((xmin / 1000) * loaded.width));
+      const y = Math.max(0, Math.floor((ymin / 1000) * loaded.height));
+      const w = Math.max(1, Math.ceil(((xmax - xmin) / 1000) * loaded.width));
+      const h = Math.max(1, Math.ceil(((ymax - ymin) / 1000) * loaded.height));
+      ctx.clearRect(x, y, w, h);
+    }
+
+    const updated = await new Promise<Blob | null>((resolve) => {
+      canvas.toBlob((b) => resolve(b), "image/png", 0.95);
+    });
+    return updated ?? cutoutBlob;
+  } finally {
+    loaded.cleanup();
+  }
 }
 
 export async function extractGarmentCutout(params: {

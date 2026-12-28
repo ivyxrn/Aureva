@@ -6,7 +6,7 @@ export const ALLOWED_IMAGE_MIME_TYPES = new Set([
 
 export const MAX_IMAGE_FILE_SIZE_BYTES = 12 * 1024 * 1024; // 12 MB
 export const MAX_BATCH_UPLOAD_COUNT = 15;
-const MIN_IMAGE_DIMENSION = 160;
+const MIN_IMAGE_DIMENSION = 200;
 const PRE_RESIZE_MAX_DIMENSION = 1024;
 
 export interface ImageValidationResult {
@@ -184,22 +184,22 @@ function analyzeImageQuality(
     };
   }
 
-  if (meanLum < 45) {
+  if (meanLum < 25) {
     return {
-      blockingError: "This photo is too dark to detect a garment. Please retake it in better lighting.",
+      blockingError: "This photo is almost pitch black. Please retake it in better lighting.",
       warnings: [],
     };
   }
 
   const warnings: string[] = [];
 
-  if (meanLum < 65) {
-    warnings.push("Lighting is a bit dim. Brighter lighting will give a cleaner cutout.");
-  } else if (meanLum > 235) {
-    warnings.push("The image looks overexposed. Try softer lighting.");
+  if (meanLum < 50) {
+    warnings.push("Lighting is a bit dim. Brighter lighting will give a cleaner result.");
+  } else if (meanLum > 240) {
+    warnings.push("The image looks very bright. Softer lighting works best.");
   }
 
-  // Laplacian variance for blur estimation
+  // Laplacian variance for blur estimation (soft warning only)
   let lapSum = 0;
   let lapSqSum = 0;
   let lapCount = 0;
@@ -220,14 +220,8 @@ function analyzeImageQuality(
   if (lapCount > 0) {
     const lapMean = lapSum / lapCount;
     const lapVar = lapSqSum / lapCount - lapMean * lapMean;
-    if (lapVar < 28) {
-      return {
-        blockingError: "This photo is too blurry to detect garment details. Please retake it.",
-        warnings: [],
-      };
-    }
-    if (lapVar < 52) {
-      warnings.push("This photo appears slightly blurry. A sharper photo will improve extraction.");
+    if (lapVar < 30) {
+      warnings.push("This photo appears slightly blurry. A sharper photo will look cleaner.");
     }
   }
 
@@ -311,7 +305,7 @@ export async function validateImageForProcessing(
       return {
         valid: false,
         blockingError:
-          "This image resolution is too low. Please use a clearer photograph (at least 160x160px).",
+          "This image resolution is too low. Please use a clearer photograph (at least 200x200px).",
         warnings: [],
         width: loaded.width,
         height: loaded.height,

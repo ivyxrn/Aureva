@@ -29,9 +29,20 @@ import {
   type WardrobeGarmentCategory,
   type WardrobeItem,
 } from "@/data/wardrobeItems";
-import { uploadWardrobeItemApi, type ApiWardrobeItem } from "@/lib/api";
 import {
+  analyzeGarmentApi,
+  analyzeGarmentBatchApi,
+  uploadWardrobeItemApi,
+  type ApiWardrobeItem,
+  type GeminiGarmentAnalysis,
+} from "@/lib/api";
+import {
+  applyGeminiPolygonGuidance,
+  compositeGarmentOverBlurredBackground,
   extractGarmentCutout,
+  healAsymmetricCutoutWithMirror,
+  validateAndCleanCutout,
+  warmupBackgroundRemoval,
   type CutoutQualityReport,
   type PhotoProcessingMode,
 } from "@/lib/garmentExtractor";
@@ -251,6 +262,9 @@ export function AddItemsModal({
   React.useEffect(() => {
     if (!open) {
       resetAll();
+    } else {
+      // Pre-warm and cache the background removal engine in the background
+      void warmupBackgroundRemoval().catch(() => {});
     }
   }, [open, resetAll]);
 
@@ -304,10 +318,62 @@ export function AddItemsModal({
 
       setExtractingBatch(true);
       setBatchError(null);
+
+      // Batch Gemini analysis: 1 frontend request for up to 15 images (5 images per Gemini call)
+      const preResizedMap = new Map<string, Blob>();
+      const batchAnalysisMap = new Map<string, GeminiGarmentAnalysis>();
+
+      try {
+        for (const validItem of validItems) {
+          updateDraft(validItem.id, {
+            status: "processing",
+            processStage: "Preparing photo...",
+            processProgress: 8,
+          });
+          const { preResizedBlob } = await preResizeForProcessing(
+            validItem.originalBlob,
+          );
+          preResizedMap.set(validItem.id, preResizedBlob);
+        }
+
+        if (accessToken && validItems.length > 1) {
+          for (const validItem of validItems) {
+            updateDraft(validItem.id, {
+              processStage: "Analyzing batch with Gemini...",
+              processProgress: 14,
+            });
+          }
+          const formData = new FormData();
+          const categories: string[] = [];
+          const modes: string[] = [];
+          for (const validItem of validItems) {
+            const blob = preResizedMap.get(validItem.id);
+            if (blob) formData.append("images", blob, "garment.png");
+            categories.push(validItem.category);
+            modes.push(validItem.photoMode);
+          }
+          formData.append("categories", JSON.stringify(categories));
+          formData.append("modes", JSON.stringify(modes));
+
+          const batchRes = await analyzeGarmentBatchApi(accessToken, formData);
+          validItems.forEach((validItem, idx) => {
+            const res = batchRes.results[idx];
+            if (res) batchAnalysisMap.set(validItem.id, res);
+          });
+        }
+      } catch (batchErr) {
+        console.warn("Batch Gemini analysis fallback:", batchErr);
+      }
+
       for (const validItem of validItems) {
         const latest = draftsRef.current.find((d) => d.id === validItem.id);
         if (!latest || latest.validationError) continue;
-        await extractSingleItemRef.current(latest);
+        await extractSingleItemRef.current(
+          latest,
+          undefined,
+          preResizedMap.get(validItem.id),
+          batchAnalysisMap.get(validItem.id),
+        );
       }
       setExtractingBatch(false);
     },
@@ -410,46 +476,47 @@ export function AddItemsModal({
       return;
     }
 
+    const existing = draftsRef.current.find((d) => d.id === targetId);
+    if (!existing) return;
+
     setBatchError(null);
-    const newPreviewUrl = URL.createObjectURL(file);
-    let updatedItem: DraftWardrobeItem | null = null;
+    URL.revokeObjectURL(existing.originalPreviewUrl);
+    if (existing.processedPreviewUrl) {
+      URL.revokeObjectURL(existing.processedPreviewUrl);
+    }
+
+    const updatedItem: DraftWardrobeItem = {
+      ...existing,
+      originalBlob: file,
+      originalPreviewUrl: URL.createObjectURL(file),
+      fileName: file.name,
+      processedBlob: null,
+      processedPreviewUrl: null,
+      showOriginalPreview: false,
+      useOriginalFallback: false,
+      photoMode: batchPhotoMode,
+      autoSwitchedFromFlatLay: false,
+      cutoutReport: null,
+      qualityWarnings: [],
+      validationError: null,
+      processProgress: 0,
+      processStage: "",
+      status: "validating",
+      error: undefined,
+    };
 
     setDrafts((prev) =>
-      prev.map((d) => {
-        if (d.id !== targetId) return d;
-        URL.revokeObjectURL(d.originalPreviewUrl);
-        if (d.processedPreviewUrl) URL.revokeObjectURL(d.processedPreviewUrl);
-        updatedItem = {
-          ...d,
-          originalBlob: file,
-          originalPreviewUrl: newPreviewUrl,
-          fileName: file.name,
-          processedBlob: null,
-          processedPreviewUrl: null,
-          showOriginalPreview: false,
-          useOriginalFallback: false,
-          autoSwitchedFromFlatLay: false,
-          cutoutReport: null,
-          qualityWarnings: [],
-          validationError: null,
-          processProgress: 0,
-          processStage: "",
-          status: "validating",
-          error: undefined,
-        };
-        return updatedItem;
-      }),
+      prev.map((d) => (d.id === targetId ? updatedItem : d)),
     );
-
-    if (updatedItem) {
-      void runValidationAndExtract([updatedItem]);
-    }
+    void runValidationAndExtract([updatedItem]);
   };
 
   const extractSingleItem = React.useCallback(
     async (
       item: DraftWardrobeItem,
       overrideMode?: PhotoProcessingMode,
+      precomputedResizedBlob?: Blob,
+      precomputedAiRes?: GeminiGarmentAnalysis,
     ) => {
     if (item.validationError) return;
     const activeMode = overrideMode ?? item.photoMode;
@@ -467,18 +534,99 @@ export function AddItemsModal({
         showOriginalPreview: false,
       });
 
-      const { preResizedBlob } = await preResizeForProcessing(item.originalBlob);
+      const preResizedBlob =
+        precomputedResizedBlob ??
+        (await preResizeForProcessing(item.originalBlob)).preResizedBlob;
 
-      const {
-        blob: cutoutBlob,
-        report,
-        effectiveMode,
-        autoSwitchedFromFlatLay,
-      } = await extractGarmentCutout({
-        preResizedBlob,
-        mode: activeMode,
+      let extractionInputBlob = preResizedBlob;
+      let effectiveInputMode = activeMode;
+      let geminiCroppedPolygon: Array<[number, number]> | null = null;
+      const autoMetaPatch: Partial<DraftWardrobeItem> = {};
+
+      if (precomputedAiRes || accessToken) {
+        let aiRes: GeminiGarmentAnalysis | undefined = precomputedAiRes;
+        if (!aiRes && accessToken) {
+          updateDraft(item.id, {
+            processStage: "Analyzing garment with Gemini...",
+            processProgress: 12,
+          });
+          try {
+            const formData = new FormData();
+            formData.append("image", preResizedBlob, "garment.png");
+            formData.append("category", item.category);
+            formData.append("mode", activeMode);
+            aiRes = await analyzeGarmentApi(accessToken, formData);
+          } catch (aiErr) {
+            console.warn("Gemini analysis skipped:", aiErr);
+          }
+        }
+
+        if (aiRes) {
+          if (aiRes.available && !aiRes.isGarment) {
+            updateDraft(item.id, {
+              processedBlob: null,
+              processedPreviewUrl: null,
+              status: "failed",
+              error:
+                aiRes.rejectionReason ||
+                "No clear garment was detected. Please upload a photo of a clothing item.",
+              processProgress: 0,
+              processStage: "",
+            });
+            return;
+          }
+
+          if (aiRes.available && aiRes.isGarment && aiRes.croppedImageBase64) {
+            const binary = atob(aiRes.croppedImageBase64);
+            const bytes = new Uint8Array(binary.length);
+            for (let i = 0; i < binary.length; i++) {
+              bytes[i] = binary.charCodeAt(i);
+            }
+            extractionInputBlob = new Blob([bytes], {
+              type: aiRes.mimeType || "image/png",
+            });
+            geminiCroppedPolygon = aiRes.croppedPolygon ?? null;
+            effectiveInputMode =
+              overrideMode ??
+              (aiRes.analysis?.photoType === "worn" ? "worn" : activeMode);
+
+            if (aiRes.analysis) {
+              const isGenericFileName =
+                !item.name.trim() ||
+                /^(whatsapp image|img[_-]?\d|pxl[_-]?\d|dsc[_-]?\d|screenshot)/i.test(
+                  item.name.trim(),
+                );
+              if (isGenericFileName && aiRes.analysis.suggestedName) {
+                autoMetaPatch.name = aiRes.analysis.suggestedName;
+              }
+              if (!item.subcategory.trim() && aiRes.analysis.subcategory) {
+                autoMetaPatch.subcategory = aiRes.analysis.subcategory;
+              }
+              if (!item.color.trim() && aiRes.analysis.color) {
+                autoMetaPatch.color = aiRes.analysis.color;
+              }
+              if (aiRes.analysis.swatchHex) {
+                autoMetaPatch.swatchHex = aiRes.analysis.swatchHex;
+              }
+              if (!item.pattern.trim() && aiRes.analysis.pattern) {
+                autoMetaPatch.pattern = aiRes.analysis.pattern;
+              }
+              if (!item.style.trim() && aiRes.analysis.style) {
+                autoMetaPatch.style = aiRes.analysis.style;
+              }
+              if (aiRes.analysis.season) {
+                autoMetaPatch.season = aiRes.analysis.season;
+              }
+            }
+          }
+        }
+      }
+
+      const extractionResult = await extractGarmentCutout({
+        preResizedBlob: extractionInputBlob,
+        mode: effectiveInputMode,
         category: item.category,
-        subcategory: item.subcategory,
+        subcategory: autoMetaPatch.subcategory ?? item.subcategory,
         onProgress: ({ stage, progress }) => {
           updateDraft(item.id, {
             processStage: stage,
@@ -487,6 +635,59 @@ export function AddItemsModal({
         },
       });
 
+      let cutoutBlob = extractionResult.blob;
+      let report = extractionResult.report;
+      const effectiveMode = extractionResult.effectiveMode;
+      const autoSwitchedFromFlatLay = extractionResult.autoSwitchedFromFlatLay;
+
+      // Apply Gemini polygon guidance to heal eroded light-fabric areas & erase outside clutter
+      if (geminiCroppedPolygon && report.status !== "rejected") {
+        cutoutBlob = await applyGeminiPolygonGuidance(
+          cutoutBlob,
+          extractionInputBlob,
+          geminiCroppedPolygon,
+        );
+        const revalidated = await validateAndCleanCutout(
+          cutoutBlob,
+          item.category,
+        );
+        cutoutBlob = revalidated.cleanedBlob;
+        report = revalidated.report;
+      }
+
+      // Zero-token local symmetry heal when a symmetric garment category
+      // (tops/jackets/bottoms/dresses) has an asymmetric/eroded cutout (< 0.78)
+      const isSymmetricCategory =
+        item.category === "tops" ||
+        item.category === "jackets" ||
+        item.category === "bottoms" ||
+        item.category === "dresses";
+
+      if (
+        isSymmetricCategory &&
+        (report.symmetryScore < 0.78 || report.status === "rejected")
+      ) {
+        cutoutBlob = await healAsymmetricCutoutWithMirror(
+          cutoutBlob,
+          extractionInputBlob,
+          geminiCroppedPolygon,
+        );
+        const healedCheck = await validateAndCleanCutout(
+          cutoutBlob,
+          item.category,
+        );
+        cutoutBlob = healedCheck.cleanedBlob;
+        report = healedCheck.report;
+      }
+
+      // Composite sharp garment over softly blurred square background
+      if (report.status !== "rejected") {
+        cutoutBlob = await compositeGarmentOverBlurredBackground(
+          cutoutBlob,
+          extractionInputBlob,
+        );
+      }
+
       const existing = draftsRef.current.find((d) => d.id === item.id);
       if (existing?.processedPreviewUrl) {
         URL.revokeObjectURL(existing.processedPreviewUrl);
@@ -494,6 +695,7 @@ export function AddItemsModal({
 
       if (report.status === "rejected") {
         updateDraft(item.id, {
+          ...autoMetaPatch,
           processedBlob: null,
           processedPreviewUrl: null,
           cutoutReport: report,
@@ -514,6 +716,7 @@ export function AddItemsModal({
         report.status === "approved" ? "approved" : "awaiting_approval";
 
       updateDraft(item.id, {
+        ...autoMetaPatch,
         processedBlob: cutoutBlob,
         processedPreviewUrl: cutoutUrl,
         cutoutReport: report,
@@ -537,7 +740,7 @@ export function AddItemsModal({
         processStage: "",
       });
     }
-  }, [updateDraft]);
+  }, [accessToken, updateDraft]);
 
   const extractSingleItemRef = React.useRef(extractSingleItem);
   React.useEffect(() => {
@@ -1084,8 +1287,9 @@ export function AddItemsModal({
                                     )}
 
                                   {(item.qualityWarnings.length > 0 ||
-                                    (item.cutoutReport?.warnings.length ?? 0) >
-                                      0) && (
+                                    (item.status === "awaiting_approval" &&
+                                      (item.cutoutReport?.warnings.length ??
+                                        0) > 0)) && (
                                     <div className="flex items-start gap-2 rounded-xl border border-[#B7893D]/25 bg-[#FBF6EB] px-3 py-2 text-[11px] text-[#6B4F1D]">
                                       <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
                                       <div className="space-y-0.5">

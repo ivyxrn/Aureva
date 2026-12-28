@@ -12,12 +12,13 @@ export function CategorySilhouette({ category }: CategorySilhouetteProps) {
   return (
     <div
       aria-hidden="true"
-      className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center p-6 sm:p-10"
+      className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center p-2 sm:p-4"
     >
       <svg
         viewBox="0 0 240 280"
         fill="none"
-        className="h-full max-h-[68%] w-full max-w-[260px] drop-shadow-[0_2px_10px_rgba(0,0,0,0.45)]"
+        preserveAspectRatio="xMidYMid meet"
+        className="h-[88%] w-[90%] drop-shadow-[0_2px_10px_rgba(0,0,0,0.45)]"
       >
         {category === "tops" && (
           <path
@@ -108,7 +109,7 @@ export function CategorySilhouette({ category }: CategorySilhouetteProps) {
         )}
       </svg>
 
-      <span className="mt-3 rounded-full bg-black/45 px-3.5 py-1 text-[11px] font-medium tracking-wide text-white/95 backdrop-blur-sm">
+      <span className="mt-1 rounded-full bg-black/50 px-3 py-1 text-[10px] font-medium tracking-wide text-white/95 backdrop-blur-sm sm:text-[11px]">
         Align your garment within the outline.
       </span>
     </div>

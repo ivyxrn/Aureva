@@ -1,6 +1,5 @@
 import sharp from "sharp";
 import {
-  CANVAS_PADDING_RATIO,
   getCanvasDimensionsForCategory,
   STANDARD_WEBP_ALPHA_QUALITY,
   STANDARD_WEBP_QUALITY,
@@ -60,59 +59,108 @@ export async function validateImageSignature(buffer) {
 }
 
 /**
- * Trims excess transparent margins, places the garment centered inside
- * a category-specific transparent canvas (fit: contain, preserving aspect ratio),
- * and encodes both standardised original.webp and thumbnail.webp.
+ * Computes a compact square crop region around Gemini's [ymin, xmin, ymax, xmax] (0..1000)
+ * garment bounding box with a gentle 5% margin so edges are never clipped hard.
  */
-export async function standardizeGarmentImage(buffer, category) {
-  const canvasDims = getCanvasDimensionsForCategory(category);
-  const innerWidth = Math.max(
-    64,
-    Math.round(canvasDims.width * (1 - CANVAS_PADDING_RATIO * 2)),
-  );
-  const innerHeight = Math.max(
-    64,
-    Math.round(canvasDims.height * (1 - CANVAS_PADDING_RATIO * 2)),
-  );
-
-  let workingBuffer = await sharp(buffer).rotate().ensureAlpha().png().toBuffer();
-
-  // Attempt automatic transparent-margin trim with gentle threshold so edges are never clipped
-  try {
-    const trimmed = await sharp(workingBuffer)
-      .trim({ threshold: 2 })
-      .png()
-      .toBuffer({ resolveWithObject: true });
-
-    if (
-      trimmed.info &&
-      trimmed.info.width >= 16 &&
-      trimmed.info.height >= 16
-    ) {
-      workingBuffer = trimmed.data;
-    }
-  } catch {
-    // Keep untrimmed workingBuffer if trim fails (e.g. completely transparent or solid)
+export function computeSquareCropRegion(width, height, garmentBox) {
+  if (!Array.isArray(garmentBox) || garmentBox.length !== 4) {
+    return { left: 0, top: 0, cropWidth: width, cropHeight: height };
   }
 
-  const fittedBuffer = await sharp(workingBuffer)
-    .resize(innerWidth, innerHeight, {
-      fit: "contain",
-      background: { r: 0, g: 0, b: 0, alpha: 0 },
-      withoutEnlargement: false,
+  const [ymin, xmin, ymax, xmax] = garmentBox;
+  const boxLeft = (xmin / 1000) * width;
+  const boxTop = (ymin / 1000) * height;
+  const boxW = ((xmax - xmin) / 1000) * width;
+  const boxH = ((ymax - ymin) / 1000) * height;
+
+  const centerX = boxLeft + boxW / 2;
+  const centerY = boxTop + boxH / 2;
+  // True compact 1:1 square capped at min(width, height) so tall portrait clutter (e.g. feet) is excluded
+  const side = Math.min(
+    Math.min(width, height),
+    Math.round(Math.max(boxW, boxH) * 1.06),
+  );
+  const half = side / 2;
+
+  let left = Math.round(centerX - half);
+  let top = Math.round(centerY - half);
+  let right = Math.round(centerX + half);
+  let bottom = Math.round(centerY + half);
+
+  // Shift inside image bounds while preserving square size where possible
+  if (left < 0) {
+    right = Math.min(width, right - left);
+    left = 0;
+  }
+  if (top < 0) {
+    bottom = Math.min(height, bottom - top);
+    top = 0;
+  }
+  if (right > width) {
+    left = Math.max(0, left - (right - width));
+    right = width;
+  }
+  if (bottom > height) {
+    top = Math.max(0, top - (bottom - height));
+    bottom = height;
+  }
+
+  const cropWidth = right - left;
+  const cropHeight = bottom - top;
+  if (cropWidth < 48 || cropHeight < 48) {
+    return { left: 0, top: 0, cropWidth: width, cropHeight: height };
+  }
+
+  return { left, top, cropWidth, cropHeight };
+}
+
+/**
+ * Crops an image buffer into a compact square around Gemini's garment bounding box.
+ */
+export async function cropToGarmentBox(buffer, garmentBox) {
+  const oriented = await sharp(buffer)
+    .rotate()
+    .png()
+    .toBuffer({ resolveWithObject: true });
+
+  const { width, height } = oriented.info;
+  const region = computeSquareCropRegion(width, height, garmentBox);
+
+  if (
+    region.left === 0 &&
+    region.top === 0 &&
+    region.cropWidth === width &&
+    region.cropHeight === height
+  ) {
+    return { buffer: oriented.data, region, origWidth: width, origHeight: height };
+  }
+
+  const cropped = await sharp(oriented.data)
+    .extract({
+      left: region.left,
+      top: region.top,
+      width: region.cropWidth,
+      height: region.cropHeight,
     })
     .png()
     .toBuffer();
 
-  const standardizedPng = await sharp({
-    create: {
-      width: canvasDims.width,
-      height: canvasDims.height,
-      channels: 4,
-      background: { r: 0, g: 0, b: 0, alpha: 0 },
-    },
-  })
-    .composite([{ input: fittedBuffer, gravity: "centre" }])
+  return { buffer: cropped, region, origWidth: width, origHeight: height };
+}
+
+/**
+ * Standardises the square garment image (with blurred background) into a
+ * uniform 512x512 WebP and 320x320 thumbnail WebP.
+ */
+export async function standardizeGarmentImage(buffer, category) {
+  const canvasDims = getCanvasDimensionsForCategory(category);
+
+  const standardizedPng = await sharp(buffer)
+    .rotate()
+    .resize(canvasDims.width, canvasDims.height, {
+      fit: "cover",
+      position: "centre",
+    })
     .png()
     .toBuffer();
 

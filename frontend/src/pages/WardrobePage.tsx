@@ -2,6 +2,7 @@ import * as React from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import {
   ArrowLeft,
+  ChevronLeft,
   ChevronRight,
   Heart,
   LayoutGrid,
@@ -99,7 +100,7 @@ function BentoGarmentTile({
         delay: Math.min(index * 0.045, 0.35),
         ease: [0.22, 1, 0.36, 1],
       }}
-      className={`group relative flex cursor-pointer items-end justify-center rounded-2xl outline-none focus-visible:ring-2 focus-visible:ring-[#535B3D]/55 ${sizeClass}`}
+      className={`group relative flex cursor-pointer items-center justify-center rounded-2xl outline-none focus-visible:ring-2 focus-visible:ring-[#535B3D]/55 ${sizeClass}`}
     >
       {/* Subtle floating radial highlight on hover */}
       <span
@@ -132,7 +133,7 @@ function BentoGarmentTile({
               }
         }
         transition={{ type: "spring", stiffness: 280, damping: 19 }}
-        className={`relative z-10 max-h-full max-w-full select-none object-contain transition-[filter] duration-300 ${
+        className={`relative z-10 max-h-full max-w-full select-none rounded-xl object-contain transition-[filter] duration-300 ${
           hovered
             ? "drop-shadow-[0_18px_22px_rgba(30,22,16,0.28)]"
             : "drop-shadow-[0_10px_14px_rgba(38,30,22,0.16)]"
@@ -159,6 +160,7 @@ function BentoGarmentTile({
 
 /**
  * Organized category overview card inside the "All Items" bento view.
+ * Keeps a fixed compact height with a smooth horizontal sliding strip for items.
  */
 function BentoCategoryCard({
   categoryId,
@@ -167,8 +169,6 @@ function BentoCategoryCard({
   favourites,
   onOpenCategory,
   onSelectItem,
-  tileHeightClass,
-  gridClass,
   delay = 0,
 }: {
   categoryId: WardrobeGarmentCategory;
@@ -177,20 +177,43 @@ function BentoCategoryCard({
   favourites: Set<string>;
   onOpenCategory: (id: WardrobeCategoryId) => void;
   onSelectItem: (item: WardrobeItem) => void;
-  tileHeightClass: string;
-  gridClass: string;
+  tileHeightClass?: string;
+  gridClass?: string;
   delay?: number;
 }) {
   const prefersReduced = useReducedMotion();
+  const trackRef = React.useRef<HTMLDivElement | null>(null);
+  const [canScrollLeft, setCanScrollLeft] = React.useState(false);
+  const [canScrollRight, setCanScrollRight] = React.useState(false);
+
+  const updateScrollButtons = React.useCallback(() => {
+    const el = trackRef.current;
+    if (!el) return;
+    setCanScrollLeft(el.scrollLeft > 4);
+    setCanScrollRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 4);
+  }, []);
+
+  React.useEffect(() => {
+    updateScrollButtons();
+    window.addEventListener("resize", updateScrollButtons);
+    return () => window.removeEventListener("resize", updateScrollButtons);
+  }, [items.length, updateScrollButtons]);
+
+  const slideBy = (direction: -1 | 1) => {
+    const el = trackRef.current;
+    if (!el) return;
+    const step = Math.max(180, Math.round(el.clientWidth * 0.75));
+    el.scrollBy({ left: direction * step, behavior: "smooth" });
+  };
 
   return (
     <motion.section
       initial={prefersReduced ? { opacity: 0 } : { opacity: 0, y: 16 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.45, delay, ease: [0.22, 1, 0.36, 1] }}
-      className="group/card relative flex flex-col justify-between rounded-[22px] border border-white/75 bg-gradient-to-br from-[#F9F4EC]/74 via-[#F3EBE0]/52 to-[#F7F1E8]/62 p-4 shadow-[0_10px_28px_rgba(48,36,26,0.05),inset_0_1px_0_rgba(255,255,255,0.88)] backdrop-blur-md transition-[border-color,box-shadow] duration-300 hover:border-white/95 hover:shadow-[0_18px_38px_rgba(42,32,22,0.09),inset_0_1px_0_rgba(255,255,255,0.95)] sm:p-5"
+      className="group/card relative flex h-[206px] flex-col justify-start rounded-[22px] border border-white/75 bg-gradient-to-br from-[#F9F4EC]/74 via-[#F3EBE0]/52 to-[#F7F1E8]/62 p-4 shadow-[0_10px_28px_rgba(48,36,26,0.05),inset_0_1px_0_rgba(255,255,255,0.88)] backdrop-blur-md transition-[border-color,box-shadow] duration-300 hover:border-white/95 hover:shadow-[0_18px_38px_rgba(42,32,22,0.09),inset_0_1px_0_rgba(255,255,255,0.95)] sm:h-[222px] sm:p-5"
     >
-      <div className="mb-3 flex items-center justify-between gap-2">
+      <div className="mb-3 flex shrink-0 items-center justify-between gap-2">
         <button
           type="button"
           onClick={() => onOpenCategory(categoryId)}
@@ -204,10 +227,37 @@ function BentoCategoryCard({
           </span>
           <ChevronRight className="size-4 stroke-[1.7] text-[#6C6155] transition-transform duration-200 group-hover/btn:translate-x-0.5 group-hover/btn:text-[#1E1A16]" />
         </button>
+
+        {items.length > 0 && (canScrollLeft || canScrollRight) && (
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              disabled={!canScrollLeft}
+              onClick={() => slideBy(-1)}
+              aria-label={`Scroll ${title} left`}
+              className="inline-flex size-7 items-center justify-center rounded-full border border-[#1E1A16]/12 bg-white/75 text-[#1E1A16] transition-colors hover:bg-white disabled:pointer-events-none disabled:opacity-30"
+            >
+              <ChevronLeft className="size-3.5" />
+            </button>
+            <button
+              type="button"
+              disabled={!canScrollRight}
+              onClick={() => slideBy(1)}
+              aria-label={`Scroll ${title} right`}
+              className="inline-flex size-7 items-center justify-center rounded-full border border-[#1E1A16]/12 bg-white/75 text-[#1E1A16] transition-colors hover:bg-white disabled:pointer-events-none disabled:opacity-30"
+            >
+              <ChevronRight className="size-3.5" />
+            </button>
+          </div>
+        )}
       </div>
 
       {items.length > 0 ? (
-        <div className={`grid items-end justify-items-center gap-2 sm:gap-3 ${gridClass}`}>
+        <div
+          ref={trackRef}
+          onScroll={updateScrollButtons}
+          className="flex flex-1 items-center gap-3 overflow-x-auto overflow-y-hidden scroll-smooth pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        >
           {items.map((item, idx) => (
             <BentoGarmentTile
               key={item.id}
@@ -215,12 +265,12 @@ function BentoCategoryCard({
               isFavourite={favourites.has(item.id)}
               onSelect={onSelectItem}
               index={idx}
-              sizeClass={tileHeightClass}
+              sizeClass="size-[104px] shrink-0 p-1 sm:size-[120px]"
             />
           ))}
         </div>
       ) : (
-        <div className="flex min-h-[116px] items-center justify-center rounded-2xl border border-dashed border-[#1E1A16]/14 bg-white/25 px-4 text-center text-xs text-[#6B6155]">
+        <div className="flex flex-1 items-center justify-center rounded-2xl border border-dashed border-[#1E1A16]/14 bg-white/25 px-4 text-center text-xs text-[#6B6155]">
           No items in this category yet.
         </div>
       )}
@@ -1225,6 +1275,7 @@ export function WardrobePage() {
         item={activeItem}
         isFavourite={activeItem ? favourites.has(activeItem.id) : false}
         onToggleFavourite={toggleFavourite}
+        onDelete={handleDeleteItem}
         onClose={() => setActiveItem(null)}
       />
 

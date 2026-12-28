@@ -1,6 +1,13 @@
 import * as React from "react";
 import type { Session, User } from "@supabase/supabase-js";
-import { getMeApi, loginApi, logoutApi, signupApi } from "@/lib/api";
+import {
+  getMeApi,
+  loginApi,
+  logoutApi,
+  refreshStoredSession,
+  SESSION_REFRESHED_EVENT,
+  signupApi,
+} from "@/lib/api";
 import { formatAuthError } from "@/lib/authDisplay";
 import type { SelectedLocation } from "@/lib/location";
 import { supabase } from "@/lib/supabase";
@@ -103,19 +110,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setSession(stored.session);
     setAccessToken(stored.accessToken);
 
-    getMeApi(stored.accessToken)
-      .then(({ user: freshUser }) => {
+    const isExpiringSoon =
+      typeof stored.session?.expires_at === "number" &&
+      stored.session.expires_at * 1000 - Date.now() < 5 * 60 * 1000;
+
+    const verifyOrRefresh = async () => {
+      let activeToken = stored.accessToken;
+      if (isExpiringSoon) {
+        const renewed = await refreshStoredSession();
+        if (renewed) activeToken = renewed;
+      }
+      try {
+        const { user: freshUser } = await getMeApi(activeToken);
         if (!mounted) return;
         setUser(freshUser);
-        writeStoredAuth({
-          accessToken: stored.accessToken,
-          user: freshUser,
-          session: stored.session,
-        });
-      })
-      .catch((err) => {
+      } catch (err) {
         if (!mounted) return;
-        // Clear stored session only when the token is rejected, not on network hiccups
         const message = err instanceof Error ? err.message.toLowerCase() : "";
         if (
           message.includes("invalid") ||
@@ -123,18 +133,52 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           message.includes("missing") ||
           message.includes("unauthorized")
         ) {
+          const renewed = await refreshStoredSession();
+          if (renewed && mounted) {
+            try {
+              const { user: freshUser } = await getMeApi(renewed);
+              if (mounted) setUser(freshUser);
+              return;
+            } catch {
+              // Fall through to sign out
+            }
+          }
           setUser(null);
           setSession(null);
           setAccessToken(null);
           writeStoredAuth(null);
         }
-      })
-      .finally(() => {
+      } finally {
         if (mounted) setLoading(false);
-      });
+      }
+    };
+
+    void verifyOrRefresh();
+
+    const onRefreshed = (ev: Event) => {
+      const detail = (ev as CustomEvent<StoredAuthState>).detail;
+      if (!mounted || !detail) return;
+      setUser(detail.user);
+      setSession(detail.session);
+      setAccessToken(detail.accessToken);
+    };
+    window.addEventListener(SESSION_REFRESHED_EVENT, onRefreshed);
+
+    // Proactively refresh token every 4 minutes while app is open
+    const interval = window.setInterval(() => {
+      const current = readStoredAuth();
+      if (
+        current?.session?.expires_at &&
+        current.session.expires_at * 1000 - Date.now() < 5 * 60 * 1000
+      ) {
+        void refreshStoredSession();
+      }
+    }, 4 * 60 * 1000);
 
     return () => {
       mounted = false;
+      window.removeEventListener(SESSION_REFRESHED_EVENT, onRefreshed);
+      window.clearInterval(interval);
     };
   }, []);
 

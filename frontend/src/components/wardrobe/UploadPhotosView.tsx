@@ -157,6 +157,10 @@ export function UploadPhotosView({
         <p className="text-[11px] font-medium uppercase tracking-[0.18em] text-[#535B3D]">
           For better wardrobe photographs
         </p>
+        <p className="mt-1 text-xs text-[#4C443B]">
+          The better the photo quality you upload, the more accurate style
+          recommendations will be provided.
+        </p>
 
         <div className="mt-3 grid grid-cols-1 gap-4 md:grid-cols-12 md:items-center">
           <ul className="grid grid-cols-1 gap-x-4 gap-y-1.5 text-xs text-[#4C443B] sm:grid-cols-2 md:col-span-7 md:grid-cols-1">

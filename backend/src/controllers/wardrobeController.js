@@ -1,6 +1,13 @@
 import crypto from "crypto";
+import sharp from "sharp";
 import { createUserSupabaseClient } from "../config/supabase.js";
 import {
+  analyzeGarmentBatchWithGemini,
+  analyzeGarmentWithGemini,
+  validateCutoutWithGemini,
+} from "../services/geminiGarmentService.js";
+import {
+  cropToGarmentBox,
   standardizeGarmentImage,
   validateImageSignature,
 } from "../utils/imageStandardizer.js";
@@ -98,6 +105,296 @@ async function attachSignedUrls(client, rows) {
       urlMap.get(row.image_path) ??
       null,
   }));
+}
+
+export async function analyzeWardrobeGarment(req, res) {
+  try {
+    const file = req.file;
+    if (!file) {
+      return res.status(400).json({ error: "Garment image file is required." });
+    }
+
+    try {
+      await validateImageSignature(file.buffer);
+    } catch (valErr) {
+      return res.status(400).json({
+        error:
+          valErr instanceof Error
+            ? valErr.message
+            : "Invalid or corrupted image file.",
+      });
+    }
+
+    const requestedCategory =
+      typeof req.body?.category === "string" ? req.body.category.trim() : "";
+    const requestedMode =
+      typeof req.body?.mode === "string" ? req.body.mode.trim() : "flat-lay";
+
+    const analysis = await analyzeGarmentWithGemini(
+      file.buffer,
+      file.mimetype,
+      requestedCategory,
+      requestedMode,
+    );
+
+    if (!analysis.available) {
+      return res.status(200).json({
+        available: false,
+        isGarment: true,
+        croppedImageBase64: null,
+        mimeType: null,
+        analysis: null,
+      });
+    }
+
+    if (!analysis.isGarment) {
+      return res.status(200).json({
+        available: true,
+        isGarment: false,
+        rejectionReason:
+          analysis.rejectionReason ||
+          "No clear clothing item was detected. Please position the garment so it fills most of the frame.",
+        croppedImageBase64: null,
+        mimeType: null,
+        analysis,
+      });
+    }
+
+    if (Array.isArray(analysis.garmentBox) && analysis.garmentBox.length === 4) {
+      const [ymin, xmin, ymax, xmax] = analysis.garmentBox;
+      const boxAreaRatio = ((ymax - ymin) * (xmax - xmin)) / 1_000_000;
+      if (boxAreaRatio < 0.14) {
+        return res.status(200).json({
+          available: true,
+          isGarment: false,
+          rejectionReason:
+            "The garment is too small in the frame. Please take a closer photo so the garment fills most of the image.",
+          croppedImageBase64: null,
+          mimeType: null,
+          analysis,
+        });
+      }
+    }
+
+    const {
+      buffer: croppedBuffer,
+      region,
+      origWidth,
+      origHeight,
+    } = await cropToGarmentBox(file.buffer, analysis.garmentBox);
+
+    let croppedPolygon = null;
+    if (Array.isArray(analysis.garmentPolygon) && analysis.garmentPolygon.length >= 6) {
+      croppedPolygon = analysis.garmentPolygon.map(([py, px]) => {
+        const absX = (px / 1000) * origWidth;
+        const absY = (py / 1000) * origHeight;
+        return [
+          Math.max(0, Math.min(1000, Math.round(((absY - region.top) / region.cropHeight) * 1000))),
+          Math.max(0, Math.min(1000, Math.round(((absX - region.left) / region.cropWidth) * 1000))),
+        ];
+      });
+    }
+
+    return res.status(200).json({
+      available: true,
+      isGarment: true,
+      rejectionReason: null,
+      croppedImageBase64: croppedBuffer.toString("base64"),
+      mimeType: "image/png",
+      croppedPolygon,
+      analysis,
+    });
+  } catch (err) {
+    console.warn("Gemini garment analysis fallback:", err?.message || err);
+    return res.status(200).json({
+      available: false,
+      isGarment: true,
+      croppedImageBase64: null,
+      mimeType: null,
+      analysis: null,
+    });
+  }
+}
+
+export async function analyzeWardrobeGarmentBatch(req, res) {
+  try {
+    const files = Array.isArray(req.files) ? req.files : [];
+    if (files.length === 0) {
+      return res.status(400).json({ error: "At least one image is required." });
+    }
+
+    let categories = [];
+    let modes = [];
+    try {
+      categories = JSON.parse(req.body?.categories || "[]");
+    } catch {
+      categories = [];
+    }
+    try {
+      modes = JSON.parse(req.body?.modes || "[]");
+    } catch {
+      modes = [];
+    }
+
+    // Validate signatures and prepare compact <=512px JPEGs for Gemini to minimize tokens
+    const prepared = await Promise.all(
+      files.map(async (f, idx) => {
+        await validateImageSignature(f.buffer);
+        const compactJpeg = await sharp(f.buffer)
+          .rotate()
+          .resize(512, 512, { fit: "inside", withoutEnlargement: true })
+          .jpeg({ quality: 80 })
+          .toBuffer();
+
+        return {
+          buffer: compactJpeg,
+          mimeType: "image/jpeg",
+          category: typeof categories[idx] === "string" ? categories[idx] : "",
+          mode: typeof modes[idx] === "string" ? modes[idx] : "flat-lay",
+        };
+      }),
+    );
+
+    const analyses = await analyzeGarmentBatchWithGemini(prepared);
+
+    const results = await Promise.all(
+      files.map(async (f, idx) => {
+        const analysis = analyses[idx];
+        if (!analysis || !analysis.available) {
+          return {
+            available: false,
+            isGarment: true,
+            rejectionReason: null,
+            croppedImageBase64: null,
+            mimeType: null,
+            croppedPolygon: null,
+            analysis: null,
+          };
+        }
+
+        if (!analysis.isGarment) {
+          return {
+            available: true,
+            isGarment: false,
+            rejectionReason:
+              analysis.rejectionReason ||
+              "No clear clothing item was detected. Please position the garment so it fills most of the frame.",
+            croppedImageBase64: null,
+            mimeType: null,
+            croppedPolygon: null,
+            analysis,
+          };
+        }
+
+        if (
+          Array.isArray(analysis.garmentBox) &&
+          analysis.garmentBox.length === 4
+        ) {
+          const [ymin, xmin, ymax, xmax] = analysis.garmentBox;
+          const boxAreaRatio = ((ymax - ymin) * (xmax - xmin)) / 1_000_000;
+          if (boxAreaRatio < 0.14) {
+            return {
+              available: true,
+              isGarment: false,
+              rejectionReason:
+                "The garment is too small in the frame. Please take a closer photo so the garment fills most of the image.",
+              croppedImageBase64: null,
+              mimeType: null,
+              croppedPolygon: null,
+              analysis,
+            };
+          }
+        }
+
+        const {
+          buffer: croppedBuffer,
+          region,
+          origWidth,
+          origHeight,
+        } = await cropToGarmentBox(f.buffer, analysis.garmentBox);
+
+        let croppedPolygon = null;
+        if (
+          Array.isArray(analysis.garmentPolygon) &&
+          analysis.garmentPolygon.length >= 6
+        ) {
+          croppedPolygon = analysis.garmentPolygon.map(([py, px]) => {
+            const absX = (px / 1000) * origWidth;
+            const absY = (py / 1000) * origHeight;
+            return [
+              Math.max(
+                0,
+                Math.min(
+                  1000,
+                  Math.round(((absY - region.top) / region.cropHeight) * 1000),
+                ),
+              ),
+              Math.max(
+                0,
+                Math.min(
+                  1000,
+                  Math.round(((absX - region.left) / region.cropWidth) * 1000),
+                ),
+              ),
+            ];
+          });
+        }
+
+        return {
+          available: true,
+          isGarment: true,
+          rejectionReason: null,
+          croppedImageBase64: croppedBuffer.toString("base64"),
+          mimeType: "image/png",
+          croppedPolygon,
+          analysis,
+        };
+      }),
+    );
+
+    return res.status(200).json({ results });
+  } catch (err) {
+    console.warn("Gemini batch analysis fallback:", err?.message || err);
+    const count = Array.isArray(req.files) ? req.files.length : 0;
+    return res.status(200).json({
+      results: Array.from({ length: count }, () => ({
+        available: false,
+        isGarment: true,
+        rejectionReason: null,
+        croppedImageBase64: null,
+        mimeType: null,
+        croppedPolygon: null,
+        analysis: null,
+      })),
+    });
+  }
+}
+
+export async function validateWardrobeCutout(req, res) {
+  try {
+    const file = req.file;
+    if (!file) {
+      return res.status(400).json({ error: "Cutout image is required." });
+    }
+
+    const category =
+      typeof req.body?.category === "string" ? req.body.category.trim() : "";
+    const mode =
+      typeof req.body?.mode === "string" ? req.body.mode.trim() : "flat-lay";
+
+    // Composite cutout onto AUREVA warm ivory (#EFE7DB) & resize <=512px to minimize tokens
+    const previewJpeg = await sharp(file.buffer)
+      .resize(512, 512, { fit: "inside", withoutEnlargement: true })
+      .flatten({ background: { r: 239, g: 231, b: 219 } })
+      .jpeg({ quality: 82 })
+      .toBuffer();
+
+    const result = await validateCutoutWithGemini(previewJpeg, category, mode);
+    return res.status(200).json(result);
+  } catch (err) {
+    console.warn("Gemini cutout validation skipped:", err?.message || err);
+    return res.status(200).json({ available: false, isClean: true, reason: null });
+  }
 }
 
 export async function listWardrobeItems(req, res) {

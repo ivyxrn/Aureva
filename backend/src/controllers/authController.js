@@ -147,3 +147,34 @@ export async function getMe(req, res) {
   return res.status(200).json({ user: req.user });
 }
 
+export async function refreshSession(req, res) {
+  try {
+    const refreshToken =
+      typeof req.body?.refreshToken === "string"
+        ? req.body.refreshToken.trim()
+        : "";
+    if (!refreshToken) {
+      return res.status(400).json({ error: "Refresh token is required." });
+    }
+
+    const { data, error } = await supabase.auth.refreshSession({
+      refresh_token: refreshToken,
+    });
+
+    if (error || !data?.session) {
+      return res.status(401).json({
+        error: "Session expired. Please sign in again.",
+      });
+    }
+
+    return res.status(200).json({
+      user: data.user,
+      session: data.session,
+      accessToken: data.session.access_token,
+    });
+  } catch (err) {
+    console.error("Refresh session error:", err);
+    return res.status(401).json({ error: "Unable to refresh session." });
+  }
+}
+

@@ -1,6 +1,6 @@
 import * as React from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import { Layers, Sun, X } from "lucide-react";
+import { Layers, Sun, Trash2, X } from "lucide-react";
 import { LiquidHeart } from "@/components/wardrobe/LiquidHeart";
 import {
   WARDROBE_CATEGORIES,
@@ -11,6 +11,7 @@ interface WardrobeDetailModalProps {
   item: WardrobeItem | null;
   isFavourite: boolean;
   onToggleFavourite: (id: string) => void;
+  onDelete: (item: WardrobeItem) => void;
   onClose: () => void;
 }
 
@@ -22,6 +23,7 @@ export function WardrobeDetailModal({
   item,
   isFavourite,
   onToggleFavourite,
+  onDelete,
   onClose,
 }: WardrobeDetailModalProps) {
   const prefersReduced = useReducedMotion();
@@ -144,7 +146,7 @@ export function WardrobeDetailModal({
                 </dl>
               </div>
 
-              <div className="mt-6 flex items-center gap-3">
+              <div className="mt-6 flex items-center gap-2.5">
                 <button
                   type="button"
                   onClick={() => onToggleFavourite(item.id)}
@@ -157,6 +159,15 @@ export function WardrobeDetailModal({
                 >
                   <LiquidHeart filled={isFavourite} size={18} />
                   {isFavourite ? "Saved to Favourites" : "Add to Favourites"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onDelete(item)}
+                  aria-label={`Delete ${item.name}`}
+                  title={`Delete ${item.name}`}
+                  className="inline-flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[#7A2E2A]/20 bg-white/75 text-[#7A2E2A] transition-colors hover:border-[#7A2E2A]/35 hover:bg-[#FAF1EE]"
+                >
+                  <Trash2 className="size-4 stroke-[1.75]" />
                 </button>
               </div>
             </div>
