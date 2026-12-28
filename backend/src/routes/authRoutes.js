@@ -1,4 +1,3 @@
-import { Router } from "express";
 import { z } from "zod";
 import {
   getMe,
@@ -8,8 +7,7 @@ import {
   signup,
 } from "../controllers/authController.js";
 import { authMiddleware } from "../middleware/authMiddleware.js";
-import { RATE_LIMIT_TIERS } from "../middleware/rateLimitMiddleware.js";
-import { validateBody } from "../middleware/validateMiddleware.js";
+import { createProtectedRouter } from "../utils/createProtectedRouter.js";
 
 const signupSchema = z.object({
   email: z.string().trim().email("Please provide a valid email address."),
@@ -33,19 +31,35 @@ const refreshSchema = z.object({
   refreshToken: z.string().trim().optional(),
 });
 
-const authStrictLimiter = RATE_LIMIT_TIERS.authStrict();
+const router = createProtectedRouter({
+  requireAuth: false,
+  defaultTier: "authStrict",
+});
 
-const router = Router();
+router.addRoute("post", "/signup", {
+  schema: signupSchema,
+  handler: signup,
+});
 
-router.post("/signup", authStrictLimiter, validateBody(signupSchema), signup);
-router.post("/login", authStrictLimiter, validateBody(loginSchema), login);
-router.post("/logout", logout);
-router.post(
-  "/refresh",
-  authStrictLimiter,
-  validateBody(refreshSchema),
-  refreshSession,
-);
-router.get("/me", authMiddleware, getMe);
+router.addRoute("post", "/login", {
+  schema: loginSchema,
+  handler: login,
+});
+
+router.addRoute("post", "/logout", {
+  tier: "standardCrud",
+  handler: logout,
+});
+
+router.addRoute("post", "/refresh", {
+  schema: refreshSchema,
+  handler: refreshSession,
+});
+
+router.addRoute("get", "/me", {
+  tier: "standardCrud",
+  middlewares: [authMiddleware],
+  handler: getMe,
+});
 
 export default router;

@@ -18,8 +18,9 @@ Load Balancer (TLS termination, X-Request-Id)
   │
   ▼
 Stateless Express API (backend/src/server.js)
-  ├─ Helmet security headers & strict CORS_ORIGIN allowlist
+  ├─ Helmet security headers, gzip/brotli compression & strict CORS_ORIGIN allowlist
   ├─ Global baseline rate limiter (/api)
+  ├─ Standardized routes via createProtectedRouter (auth, wardrobe, weather)
   ├─ Local JWKS JWT verification (cached public keys, zero auth round-trip)
   ├─ Tiered rate limiters (authStrict, aiCompute, standardCrud)
   ├─ Zod payload validation
@@ -117,3 +118,25 @@ This automatically enforces:
 | `SELF_PING_URL` | Unset | `https://<backend-domain>/health` |
 | `GEMINI_API_KEY` | Set in root `.env` | Set in secret manager |
 | `SUPABASE_URL` / `SUPABASE_ANON_KEY` | Set in root `.env` | Set in secret manager |
+
+---
+
+## Contributor Checklist (Maintaining Architecture Standards)
+Any engineer or assistant adding new features (e.g., Outfits, Looks, Recommendations, Social, Profile) **must** follow these rules across the entire website:
+
+### Backend Rules
+1. **Always use `createProtectedRouter` (`backend/src/utils/createProtectedRouter.js`):** Never instantiate raw `express.Router()` in new route modules.
+2. **Always attach Zod validation (`schema`) and a rate-limit tier:** Use `authStrict` for auth, `aiCompute` for AI/heavy tasks, and `standardCrud` for normal reads/writes.
+3. **Always use `cacheService` (`backend/src/services/cacheService.js`):** Cache read-heavy endpoints, expose a lightweight `/meta` (`updated_at` + count) endpoint for client revalidation, and invalidate on mutations with `delByPrefix` (`SCAN`, never `KEYS *`).
+4. **Keep the API 100% stateless:** Never write uploaded files to local disk or store user sessions in process memory. Keep media uploads direct-to-Supabase via presigned URLs.
+5. **Scope every DB query by `req.user.id`:** Never trust a `user_id` sent in the request body.
+
+### Frontend Rules
+1. **Always use `createClientResourceCache` (`frontend/src/lib/clientCache.ts`):** Every new data module (e.g. `outfitsCache.ts`, `looksCache.ts`) must wrap `createClientResourceCache` with `staleTimeMs`, `gcTimeMs`, `localStorage` persistence, and `/meta` version checks—never pass a component's `AbortSignal` into a shared deduplicated `fetcher`.
+2. **Standardize images in the browser (`frontend/src/lib/imageProcessor.ts`):** Strip EXIF, resize, and encode WebP + thumbnails on the client before uploading.
+
+### Pre-Commit Verification
+Before merging any new feature, run:
+- `node --check` on all `backend/src/**/*.js`
+- `NODE_ENV=test npm --prefix backend test`
+- `npm --prefix frontend run build && npm --prefix frontend run lint`

@@ -2,6 +2,7 @@ import crypto from "crypto";
 import express from "express";
 import cors from "cors";
 import helmet from "helmet";
+import compression from "compression";
 import cookieParser from "cookie-parser";
 import authRoutes from "./routes/authRoutes.js";
 import wardrobeRoutes from "./routes/wardrobeRoutes.js";
@@ -16,6 +17,7 @@ const PORT = Number(process.env.PORT) || 5000;
 // Security headers & trust proxy for accurate IP rate-limiting behind load balancers
 app.set("trust proxy", 1);
 app.use(helmet());
+app.use(compression());
 
 const configuredOrigins = (
   process.env.CORS_ORIGIN ||

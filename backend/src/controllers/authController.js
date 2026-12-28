@@ -177,6 +177,7 @@ export async function logout(_req, res) {
 }
 
 export async function getMe(req, res) {
+  res.setHeader("Cache-Control", "private, max-age=30");
   return res.status(200).json({ user: req.user });
 }
 
