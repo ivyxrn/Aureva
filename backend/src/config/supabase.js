@@ -29,6 +29,7 @@ function normalizeProjectOrigin(value) {
 }
 
 const supabaseUrl = normalizeProjectOrigin(rawSupabaseUrl);
+export { supabaseUrl };
 
 const supabaseKey = (
   process.env.SUPABASE_ANON_KEY ||
@@ -38,19 +39,27 @@ const supabaseKey = (
 ).trim();
 
 if (!supabaseUrl || !supabaseKey) {
-  throw new Error(
-    "Missing Supabase credentials. Set SUPABASE_URL (or VITE_SUPABASE_URL) and SUPABASE_ANON_KEY / VITE_SUPABASE_PUBLISHABLE_KEY in the root .env file.",
-  );
+  if (process.env.NODE_ENV !== "test") {
+    throw new Error(
+      "Missing Supabase credentials. Set SUPABASE_URL (or VITE_SUPABASE_URL) and SUPABASE_ANON_KEY / VITE_SUPABASE_PUBLISHABLE_KEY in the root .env file.",
+    );
+  }
 }
 
-export const supabase = createClient(supabaseUrl, supabaseKey, {
-  auth: {
-    autoRefreshToken: false,
-    persistSession: false,
-  },
-});
+export const supabase =
+  supabaseUrl && supabaseKey
+    ? createClient(supabaseUrl, supabaseKey, {
+        auth: {
+          autoRefreshToken: false,
+          persistSession: false,
+        },
+      })
+    : null;
 
 export function createUserSupabaseClient(accessToken) {
+  if (!supabaseUrl || !supabaseKey) {
+    throw new Error("Supabase credentials are not configured.");
+  }
   return createClient(supabaseUrl, supabaseKey, {
     global: {
       headers: {

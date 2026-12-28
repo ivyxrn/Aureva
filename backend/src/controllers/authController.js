@@ -1,5 +1,28 @@
 import { supabase } from "../config/supabase.js";
 
+const REFRESH_COOKIE_NAME = "aureva_refresh_token";
+const REFRESH_COOKIE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+
+function setRefreshCookie(res, refreshToken) {
+  if (!refreshToken) return;
+  res.cookie(REFRESH_COOKIE_NAME, refreshToken, {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax",
+    path: "/api/auth",
+    maxAge: REFRESH_COOKIE_MAX_AGE_MS,
+  });
+}
+
+function clearRefreshCookie(res) {
+  res.clearCookie(REFRESH_COOKIE_NAME, {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax",
+    path: "/api/auth",
+  });
+}
+
 function mapAuthErrorStatus(message = "") {
   const lower = message.toLowerCase();
   if (lower.includes("already registered") || lower.includes("already exists")) {
@@ -81,6 +104,9 @@ export async function signup(req, res) {
     }
 
     const needsVerification = Boolean(data.user && !data.session);
+    if (data.session?.refresh_token) {
+      setRefreshCookie(res, data.session.refresh_token);
+    }
 
     return res.status(201).json({
       user: data.user,
@@ -119,6 +145,10 @@ export async function login(req, res) {
         .json({ error: error.message });
     }
 
+    if (data.session?.refresh_token) {
+      setRefreshCookie(res, data.session.refresh_token);
+    }
+
     return res.status(200).json({
       user: data.user,
       session: data.session,
@@ -132,9 +162,12 @@ export async function login(req, res) {
 
 export async function logout(_req, res) {
   try {
-    const { error } = await supabase.auth.signOut();
-    if (error) {
-      return res.status(400).json({ error: error.message });
+    clearRefreshCookie(res);
+    if (supabase) {
+      const { error } = await supabase.auth.signOut();
+      if (error) {
+        return res.status(400).json({ error: error.message });
+      }
     }
     return res.status(200).json({ message: "Signed out successfully." });
   } catch (err) {
@@ -149,10 +182,16 @@ export async function getMe(req, res) {
 
 export async function refreshSession(req, res) {
   try {
-    const refreshToken =
+    const cookieToken =
+      typeof req.cookies?.[REFRESH_COOKIE_NAME] === "string"
+        ? req.cookies[REFRESH_COOKIE_NAME].trim()
+        : "";
+    const bodyToken =
       typeof req.body?.refreshToken === "string"
         ? req.body.refreshToken.trim()
         : "";
+    const refreshToken = cookieToken || bodyToken;
+
     if (!refreshToken) {
       return res.status(400).json({ error: "Refresh token is required." });
     }
@@ -162,9 +201,14 @@ export async function refreshSession(req, res) {
     });
 
     if (error || !data?.session) {
+      clearRefreshCookie(res);
       return res.status(401).json({
         error: "Session expired. Please sign in again.",
       });
+    }
+
+    if (data.session.refresh_token) {
+      setRefreshCookie(res, data.session.refresh_token);
     }
 
     return res.status(200).json({

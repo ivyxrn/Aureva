@@ -1,5 +1,5 @@
-import { Router } from "express";
 import multer from "multer";
+import { z } from "zod";
 import {
   addFavorite,
   analyzeWardrobeGarment,
@@ -11,8 +11,7 @@ import {
   removeFavorite,
   validateWardrobeCutout,
 } from "../controllers/wardrobeController.js";
-import { authMiddleware } from "../middleware/authMiddleware.js";
-import { createRateLimiter } from "../middleware/rateLimitMiddleware.js";
+import { createProtectedRouter } from "../utils/createProtectedRouter.js";
 
 const ALLOWED_MIME_TYPES = new Set([
   "image/jpeg",
@@ -34,44 +33,62 @@ const upload = multer({
   },
 });
 
-const aiRateLimiter = createRateLimiter({
-  windowMs: 60_000,
-  maxRequests: 12,
-  message: "Too many garment analysis requests. Please wait a moment and try again.",
+const favoriteSchema = z.object({
+  itemId: z.string().trim().min(1, "itemId is required.").max(120),
 });
 
-const crudRateLimiter = createRateLimiter({
-  windowMs: 60_000,
-  maxRequests: 60,
-  message: "Too many wardrobe requests. Please slow down.",
+const router = createProtectedRouter({
+  requireAuth: true,
+  defaultTier: "standardCrud",
 });
 
-const router = Router();
+router.addRoute("post", "/analyze", {
+  tier: "aiCompute",
+  middlewares: [upload.single("image")],
+  handler: analyzeWardrobeGarment,
+});
 
-router.use(authMiddleware);
+router.addRoute("post", "/analyze-batch", {
+  tier: "aiCompute",
+  middlewares: [upload.array("images", 15)],
+  handler: analyzeWardrobeGarmentBatch,
+});
 
-router.post("/analyze", aiRateLimiter, upload.single("image"), analyzeWardrobeGarment);
-router.post(
-  "/analyze-batch",
-  aiRateLimiter,
-  upload.array("images", 15),
-  analyzeWardrobeGarmentBatch,
-);
-router.post("/validate-cutout", aiRateLimiter, upload.single("image"), validateWardrobeCutout);
-router.get("/items", crudRateLimiter, listWardrobeItems);
-router.post(
-  "/items",
-  crudRateLimiter,
-  upload.fields([
-    { name: "image", maxCount: 1 },
-    { name: "thumbnail", maxCount: 1 },
-  ]),
-  createWardrobeItem,
-);
-router.delete("/items/:id", crudRateLimiter, deleteWardrobeItem);
+router.addRoute("post", "/validate-cutout", {
+  tier: "aiCompute",
+  middlewares: [upload.single("image")],
+  handler: validateWardrobeCutout,
+});
 
-router.get("/favorites", crudRateLimiter, listFavorites);
-router.post("/favorites", crudRateLimiter, addFavorite);
-router.delete("/favorites/:itemId", crudRateLimiter, removeFavorite);
+router.addRoute("get", "/items", {
+  handler: listWardrobeItems,
+});
+
+router.addRoute("post", "/items", {
+  middlewares: [
+    upload.fields([
+      { name: "image", maxCount: 1 },
+      { name: "thumbnail", maxCount: 1 },
+    ]),
+  ],
+  handler: createWardrobeItem,
+});
+
+router.addRoute("delete", "/items/:id", {
+  handler: deleteWardrobeItem,
+});
+
+router.addRoute("get", "/favorites", {
+  handler: listFavorites,
+});
+
+router.addRoute("post", "/favorites", {
+  schema: favoriteSchema,
+  handler: addFavorite,
+});
+
+router.addRoute("delete", "/favorites/:itemId", {
+  handler: removeFavorite,
+});
 
 export default router;

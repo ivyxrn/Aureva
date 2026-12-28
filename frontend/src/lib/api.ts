@@ -29,6 +29,7 @@ async function apiRequest<T>(
   options: RequestInit = {},
 ): Promise<T> {
   const response = await fetch(`${API_BASE_URL}${endpoint}`, {
+    credentials: "include",
     ...options,
     headers: {
       "Content-Type": "application/json",
@@ -96,6 +97,7 @@ export async function refreshStoredSession(): Promise<string | null> {
 
       const res = await fetch(`${API_BASE_URL}/auth/refresh`, {
         method: "POST",
+        credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ refreshToken }),
       });

@@ -1,13 +1,25 @@
+import crypto from "crypto";
 import express from "express";
 import cors from "cors";
+import helmet from "helmet";
+import cookieParser from "cookie-parser";
 import authRoutes from "./routes/authRoutes.js";
 import wardrobeRoutes from "./routes/wardrobeRoutes.js";
+import { RATE_LIMIT_TIERS } from "./middleware/rateLimitMiddleware.js";
+import { cacheService } from "./services/cacheService.js";
+import { startKeepAliveService } from "./services/keepAliveService.js";
 
 const app = express();
 const PORT = Number(process.env.PORT) || 5000;
 
-const allowedOrigins = (
-  process.env.FRONTEND_URL || "http://localhost:5173,http://localhost:5174"
+// Security headers & trust proxy for accurate IP rate-limiting behind load balancers
+app.set("trust proxy", 1);
+app.use(helmet());
+
+const configuredOrigins = (
+  process.env.CORS_ORIGIN ||
+  process.env.FRONTEND_URL ||
+  "http://localhost:5173,http://localhost:5174"
 )
   .split(",")
   .map((origin) => origin.trim())
@@ -18,11 +30,11 @@ const localhostOriginPattern = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
 app.use(
   cors({
     origin(origin, callback) {
-      // Allow non-browser requests (e.g., curl) and any configured or localhost dev origin
       if (
         !origin ||
-        allowedOrigins.includes(origin) ||
-        localhostOriginPattern.test(origin)
+        configuredOrigins.includes(origin) ||
+        (process.env.NODE_ENV !== "production" &&
+          localhostOriginPattern.test(origin))
       ) {
         return callback(null, true);
       }
@@ -31,27 +43,55 @@ app.use(
     credentials: true,
   }),
 );
-app.use(express.json());
 
-app.get("/api/health", (_req, res) => {
+app.use(cookieParser());
+app.use(express.json({ limit: "1mb" }));
+
+// Request correlation ID for distributed tracing
+app.use((req, res, next) => {
+  const requestId =
+    (typeof req.headers["x-request-id"] === "string" &&
+      req.headers["x-request-id"].trim()) ||
+    crypto.randomUUID();
+  req.requestId = requestId;
+  res.setHeader("X-Request-Id", requestId);
+  return next();
+});
+
+// Lightweight health endpoints (exempt from auth & strict rate limits)
+const healthHandler = (_req, res) => {
   res.status(200).json({
     status: "ok",
     service: "aureva-backend",
+    uptime: Math.round(process.uptime()),
+    cache: cacheService.isRedisActive() ? "redis" : "memory",
     timestamp: new Date().toISOString(),
   });
-});
+};
+app.get("/health", healthHandler);
+app.get("/api/health", healthHandler);
+
+// Global baseline rate limiter across all /api routes
+app.use("/api", RATE_LIMIT_TIERS.globalBaseline());
 
 app.use("/api/auth", authRoutes);
 app.use("/api/wardrobe", wardrobeRoutes);
 
-app.use((err, _req, res, _next) => {
-  if (err) {
-    return res.status(400).json({ error: err.message || "Request error" });
-  }
-  return res.status(500).json({ error: "Internal server error" });
+app.use((err, req, res, _next) => {
+  const status = err?.statusCode || err?.status || 400;
+  console.error(`[${req.requestId || "no-id"}] Request error:`, err?.message || err);
+  return res.status(status).json({
+    error: err?.message || "Request error",
+    requestId: req.requestId,
+  });
 });
 
-app.listen(PORT, () => {
-  console.log(`Aureva backend listening on http://localhost:${PORT}`);
-});
+if (process.env.NODE_ENV !== "test") {
+  app.listen(PORT, () => {
+    console.log(`Aureva backend listening on http://localhost:${PORT}`);
+    startKeepAliveService();
+  });
+}
 
+export { app };
+export default app;

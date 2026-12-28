@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import sharp from "sharp";
 import { createUserSupabaseClient } from "../config/supabase.js";
+import { cacheService } from "../services/cacheService.js";
 import {
   analyzeGarmentBatchWithGemini,
   analyzeGarmentWithGemini,
@@ -399,31 +400,72 @@ export async function validateWardrobeCutout(req, res) {
 
 export async function listWardrobeItems(req, res) {
   try {
-    const client = createUserSupabaseClient(req.accessToken);
-    const { data, error } = await client
-      .from("wardrobe_items")
-      .select("*")
-      .eq("user_id", req.user.id)
-      .order("created_at", { ascending: false });
+    const rawLimit = Number(req.query?.limit);
+    const limit =
+      Number.isFinite(rawLimit) && rawLimit > 0
+        ? Math.min(100, Math.floor(rawLimit))
+        : 50;
+    const cursor =
+      typeof req.query?.cursor === "string" && req.query.cursor.trim()
+        ? req.query.cursor.trim()
+        : null;
 
-    if (error) {
-      if (isMissingRelationError(error)) {
-        console.warn(
-          "[wardrobe] public.wardrobe_items table not found. Run supabase/migrations/20261227_create_wardrobe_items.sql in Supabase SQL Editor.",
-        );
-        return res.status(200).json({ items: [] });
-      }
-      console.error("List wardrobe items error:", error);
-      return res
-        .status(500)
-        .json({ error: "Unable to load your wardrobe right now." });
-    }
+    const cacheKey = `wardrobe:user:${req.user.id}:list:${cursor || "head"}:${limit}`;
+    const { data: payload, hit } = await cacheService.getOrSet(
+      cacheKey,
+      120,
+      async () => {
+        const client = createUserSupabaseClient(req.accessToken);
+        let query = client
+          .from("wardrobe_items")
+          .select("*")
+          .eq("user_id", req.user.id)
+          .order("created_at", { ascending: false })
+          .limit(limit + 1);
 
-    const items = await attachSignedUrls(client, data ?? []);
-    return res.status(200).json({ items });
+        if (cursor) {
+          query = query.lt("created_at", cursor);
+        }
+
+        const { data, error } = await query;
+
+        if (error) {
+          if (isMissingRelationError(error)) {
+            console.warn(
+              "[wardrobe] public.wardrobe_items table not found. Run supabase/migrations/20261227_create_wardrobe_items.sql in Supabase SQL Editor.",
+            );
+            return { items: [], nextCursor: null };
+          }
+          throw error;
+        }
+
+        const rows = data ?? [];
+        const hasMore = rows.length > limit;
+        const pageRows = hasMore ? rows.slice(0, limit) : rows;
+        const nextCursor =
+          hasMore && pageRows.length > 0
+            ? pageRows[pageRows.length - 1].created_at
+            : null;
+
+        const items = await attachSignedUrls(client, pageRows);
+        return { items, nextCursor };
+      },
+    );
+
+    const etag = `"${crypto
+      .createHash("sha1")
+      .update(JSON.stringify(payload.items.map((i) => i.id + i.updated_at)))
+      .digest("hex")}"`;
+    res.setHeader("Cache-Control", "private, max-age=30");
+    res.setHeader("ETag", etag);
+    res.setHeader("X-Cache", hit ? "HIT" : "MISS");
+
+    return res.status(200).json(payload);
   } catch (err) {
-    console.error("List wardrobe items exception:", err);
-    return res.status(500).json({ error: "Unable to load wardrobe items." });
+    console.error("List wardrobe items error:", err);
+    return res
+      .status(500)
+      .json({ error: "Unable to load your wardrobe right now." });
   }
 }
 
@@ -471,6 +513,7 @@ export async function createWardrobeItem(req, res) {
       .from(BUCKET_NAME)
       .upload(imagePath, standardized.originalWebp, {
         contentType: "image/webp",
+        cacheControl: "31536000",
         upsert: false,
       });
 
@@ -486,6 +529,7 @@ export async function createWardrobeItem(req, res) {
       .from(BUCKET_NAME)
       .upload(thumbnailPath, standardized.thumbnailWebp, {
         contentType: "image/webp",
+        cacheControl: "31536000",
         upsert: false,
       });
 
@@ -554,6 +598,7 @@ export async function createWardrobeItem(req, res) {
       });
     }
 
+    await cacheService.delByPrefix(`wardrobe:user:${req.user.id}:`);
     const [hydrated] = await attachSignedUrls(client, [inserted]);
     return res.status(201).json({ item: hydrated });
   } catch (err) {
@@ -606,6 +651,7 @@ export async function deleteWardrobeItem(req, res) {
       await client.storage.from(BUCKET_NAME).remove(pathsToRemove);
     }
 
+    await cacheService.delByPrefix(`wardrobe:user:${req.user.id}:`);
     return res.status(200).json({ deletedId: itemId });
   } catch (err) {
     console.error("Delete wardrobe item exception:", err);
@@ -615,27 +661,36 @@ export async function deleteWardrobeItem(req, res) {
 
 export async function listFavorites(req, res) {
   try {
-    const client = createUserSupabaseClient(req.accessToken);
-    const { data, error } = await client
-      .from("user_favorites")
-      .select("item_id")
-      .eq("user_id", req.user.id);
+    const cacheKey = `wardrobe:user:${req.user.id}:favorites`;
+    const { data: ids } = await cacheService.getOrSet(
+      cacheKey,
+      120,
+      async () => {
+        const client = createUserSupabaseClient(req.accessToken);
+        const { data, error } = await client
+          .from("user_favorites")
+          .select("item_id")
+          .eq("user_id", req.user.id);
 
-    if (error) {
-      if (isMissingRelationError(error)) {
-        return res.status(200).json({ ids: [] });
-      }
-      console.error("List favorites error:", error);
-      return res.status(500).json({ error: "Unable to load favourites right now." });
-    }
+        if (error) {
+          if (isMissingRelationError(error)) {
+            return [];
+          }
+          throw error;
+        }
 
-    const ids = (data ?? [])
-      .map((r) => r.item_id)
-      .filter((id) => typeof id === "string" && id.length > 0);
+        return (data ?? [])
+          .map((r) => r.item_id)
+          .filter((id) => typeof id === "string" && id.length > 0);
+      },
+    );
+
     return res.status(200).json({ ids });
   } catch (err) {
     console.error("List favorites error:", err);
-    return res.status(500).json({ error: "Unable to load favourites." });
+    return res
+      .status(500)
+      .json({ error: "Unable to load favourites right now." });
   }
 }
 
@@ -653,9 +708,12 @@ export async function addFavorite(req, res) {
 
     if (error && error.code !== "23505") {
       console.error("Add favorite error:", error);
-      return res.status(500).json({ error: "Unable to save favourite right now." });
+      return res
+        .status(500)
+        .json({ error: "Unable to save favourite right now." });
     }
 
+    await cacheService.del(`wardrobe:user:${req.user.id}:favorites`);
     return res.status(201).json({ itemId: itemId.trim() });
   } catch (err) {
     console.error("Add favorite error:", err);
@@ -679,9 +737,12 @@ export async function removeFavorite(req, res) {
 
     if (error) {
       console.error("Remove favorite error:", error);
-      return res.status(500).json({ error: "Unable to remove favourite right now." });
+      return res
+        .status(500)
+        .json({ error: "Unable to remove favourite right now." });
     }
 
+    await cacheService.del(`wardrobe:user:${req.user.id}:favorites`);
     return res.status(200).json({ itemId });
   } catch (err) {
     console.error("Remove favorite error:", err);

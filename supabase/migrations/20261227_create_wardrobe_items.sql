@@ -32,6 +32,12 @@ create index if not exists idx_wardrobe_items_category
 create index if not exists idx_wardrobe_items_created_at
   on public.wardrobe_items (created_at desc);
 
+create index if not exists idx_wardrobe_items_user_created_at
+  on public.wardrobe_items (user_id, created_at desc);
+
+create index if not exists idx_wardrobe_items_user_category_created
+  on public.wardrobe_items (user_id, category, created_at desc);
+
 create or replace function public.set_wardrobe_items_updated_at()
 returns trigger
 language plpgsql
