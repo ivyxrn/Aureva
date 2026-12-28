@@ -11,6 +11,7 @@ import {
 import { formatAuthError } from "@/lib/authDisplay";
 import type { SelectedLocation } from "@/lib/location";
 import { supabase } from "@/lib/supabase";
+import { clearAllWardrobeCaches } from "@/lib/wardrobeCache";
 
 const AUTH_STORAGE_KEY = "aureva-auth-session";
 
@@ -265,6 +266,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setAccessToken(null);
     setIsPasswordRecovery(false);
     writeStoredAuth(null);
+    clearAllWardrobeCaches();
     return { error: null };
   }, [accessToken]);
 

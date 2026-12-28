@@ -1,4 +1,11 @@
+import path from "path";
+import { fileURLToPath } from "url";
+import dotenv from "dotenv";
 import Redis from "ioredis";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+dotenv.config({ path: path.resolve(__dirname, "../../../.env") });
 
 const MAX_MEMORY_ENTRIES = 2000;
 
@@ -44,16 +51,61 @@ class InMemoryCacheAdapter {
   }
 }
 
-class RedisCacheAdapter {
-  constructor(redisUrl) {
-    this.client = new Redis(redisUrl, {
-      lazyConnect: true,
-      maxRetriesPerRequest: 2,
+let sharedRedisInstance = null;
+
+/**
+ * Returns the singleton ioredis client configured for Upstash / managed Redis,
+ * or null in test mode / when REDIS_URL is unset.
+ */
+export function getSharedRedisClient() {
+  const redisUrl = (process.env.REDIS_URL || "").trim();
+  if (!redisUrl || process.env.NODE_ENV === "test") return null;
+
+  if (!sharedRedisInstance) {
+    const useTls =
+      redisUrl.startsWith("rediss://") || redisUrl.includes(".upstash.io");
+    sharedRedisInstance = new Redis(redisUrl, {
+      lazyConnect: false,
+      enableOfflineQueue: false,
+      connectTimeout: 5000,
+      commandTimeout: 3000,
+      maxRetriesPerRequest: 1,
       enableReadyCheck: true,
+      ...(useTls ? { tls: { rejectUnauthorized: true } } : {}),
+      retryStrategy: (times) => Math.min(times * 500, 5000),
     });
-    this.client.on("error", (err) => {
-      console.warn("[cache] Redis error (falling back gracefully):", err.message);
+
+    sharedRedisInstance.on("ready", () => {
+      console.log("[redis] Connected to Redis");
     });
+
+    sharedRedisInstance.on("error", (err) => {
+      console.warn("[redis] error (falling back to in-memory):", err.message);
+    });
+  }
+
+  return sharedRedisInstance;
+}
+
+export async function closeRedisClient() {
+  if (!sharedRedisInstance) return;
+  const client = sharedRedisInstance;
+  sharedRedisInstance = null;
+  try {
+    await Promise.race([
+      client.quit(),
+      new Promise((resolve) => setTimeout(resolve, 2000)),
+    ]);
+  } catch {
+    // Ignore quit errors on shutdown
+  } finally {
+    client.disconnect();
+  }
+}
+
+class RedisCacheAdapter {
+  constructor(client) {
+    this.client = client;
     this.fallback = new InMemoryCacheAdapter();
   }
 
@@ -83,6 +135,7 @@ class RedisCacheAdapter {
   }
 
   async delByPrefix(prefix) {
+    await this.fallback.delByPrefix(prefix);
     try {
       let cursor = "0";
       do {
@@ -99,33 +152,16 @@ class RedisCacheAdapter {
         }
       } while (cursor !== "0");
     } catch {
-      await this.fallback.delByPrefix(prefix);
+      // Fallback already cleared above
     }
   }
 }
 
-let sharedRedisInstance = null;
-
-export function getSharedRedisClient() {
-  const redisUrl = (process.env.REDIS_URL || "").trim();
-  if (!redisUrl || process.env.NODE_ENV === "test") return null;
-  if (!sharedRedisInstance) {
-    sharedRedisInstance = new Redis(redisUrl, {
-      lazyConnect: true,
-      maxRetriesPerRequest: 2,
-    });
-    sharedRedisInstance.on("error", (err) => {
-      console.warn("[redis] connection warning:", err.message);
-    });
-  }
-  return sharedRedisInstance;
-}
-
 function createCacheService() {
-  const redisUrl = (process.env.REDIS_URL || "").trim();
-  const useRedis = Boolean(redisUrl && process.env.NODE_ENV !== "test");
+  const client = getSharedRedisClient();
+  const useRedis = Boolean(client);
   const adapter = useRedis
-    ? new RedisCacheAdapter(redisUrl)
+    ? new RedisCacheAdapter(client)
     : new InMemoryCacheAdapter();
 
   return {

@@ -398,6 +398,45 @@ export async function validateWardrobeCutout(req, res) {
   }
 }
 
+export async function getWardrobeMeta(req, res) {
+  try {
+    const cacheKey = `wardrobe:user:${req.user.id}:meta`;
+    const { data: payload, hit } = await cacheService.getOrSet(
+      cacheKey,
+      120,
+      async () => {
+        const client = createUserSupabaseClient(req.accessToken);
+        const { data, count, error } = await client
+          .from("wardrobe_items")
+          .select("updated_at", { count: "exact" })
+          .eq("user_id", req.user.id)
+          .order("updated_at", { ascending: false })
+          .limit(1);
+
+        if (error) {
+          if (isMissingRelationError(error)) {
+            return { latestUpdatedAt: null, itemCount: 0 };
+          }
+          throw error;
+        }
+
+        return {
+          latestUpdatedAt: data?.[0]?.updated_at ?? null,
+          itemCount: typeof count === "number" ? count : 0,
+        };
+      },
+    );
+
+    res.setHeader("Cache-Control", "private, max-age=30");
+    res.setHeader("X-Cache", hit ? "HIT" : "MISS");
+    return res.status(200).json(payload);
+  } catch (err) {
+    return res.status(err?.status || 500).json({
+      error: err?.message || "Failed to load wardrobe metadata.",
+    });
+  }
+}
+
 export async function listWardrobeItems(req, res) {
   try {
     const rawLimit = Number(req.query?.limit);
@@ -469,12 +508,140 @@ export async function listWardrobeItems(req, res) {
   }
 }
 
+async function insertWardrobeRecord(client, userId, record) {
+  let { data: inserted, error: insertError } = await client
+    .from("wardrobe_items")
+    .insert(record)
+    .select("*")
+    .single();
+
+  // Backwards-compatible retry if processing_status column hasn't been added yet
+  if (
+    insertError &&
+    String(insertError.message || "")
+      .toLowerCase()
+      .includes("processing_status")
+  ) {
+    const { processing_status: _ignored, ...fallbackRecord } = record;
+    void _ignored;
+    ({ data: inserted, error: insertError } = await client
+      .from("wardrobe_items")
+      .insert(fallbackRecord)
+      .select("*")
+      .single());
+  }
+
+  if (insertError) {
+    throw insertError;
+  }
+
+  await cacheService.delByPrefix(`wardrobe:user:${userId}:`);
+  const [hydrated] = await attachSignedUrls(client, [inserted]);
+  return hydrated;
+}
+
+export async function createWardrobeUploadUrls(req, res) {
+  try {
+    const rawCategory =
+      typeof req.body?.category === "string"
+        ? req.body.category.trim().toLowerCase()
+        : "";
+    if (!VALID_CATEGORIES.has(rawCategory)) {
+      return res.status(400).json({ error: "Valid garment category is required." });
+    }
+
+    const client = createUserSupabaseClient(req.accessToken);
+    const itemId = crypto.randomUUID();
+    const imagePath = `${req.user.id}/wardrobe/${itemId}/original.webp`;
+    const thumbnailPath = `${req.user.id}/wardrobe/${itemId}/thumbnail.webp`;
+
+    const [origSigned, thumbSigned] = await Promise.all([
+      client.storage.from(BUCKET_NAME).createSignedUploadUrl(imagePath),
+      client.storage.from(BUCKET_NAME).createSignedUploadUrl(thumbnailPath),
+    ]);
+
+    if (origSigned.error || thumbSigned.error || !origSigned.data?.signedUrl || !thumbSigned.data?.signedUrl) {
+      return res.status(502).json({
+        error: "Unable to initialize direct upload URLs.",
+      });
+    }
+
+    return res.status(200).json({
+      itemId,
+      imagePath,
+      thumbnailPath,
+      imageUploadUrl: origSigned.data.signedUrl,
+      thumbnailUploadUrl: thumbSigned.data.signedUrl,
+    });
+  } catch (err) {
+    console.error("Create upload URLs exception:", err);
+    return res.status(500).json({ error: "Unable to initialize upload." });
+  }
+}
+
+export async function commitWardrobeItem(req, res) {
+  const client = createUserSupabaseClient(req.accessToken);
+  try {
+    const itemId = typeof req.body?.itemId === "string" ? req.body.itemId.trim() : "";
+    const imagePath = typeof req.body?.imagePath === "string" ? req.body.imagePath.trim() : "";
+    const thumbnailPath = typeof req.body?.thumbnailPath === "string" ? req.body.thumbnailPath.trim() : "";
+    const rawCategory =
+      typeof req.body?.category === "string"
+        ? req.body.category.trim().toLowerCase()
+        : "";
+
+    if (!itemId || !VALID_CATEGORIES.has(rawCategory)) {
+      return res.status(400).json({ error: "Valid itemId and category are required." });
+    }
+
+    const expectedPrefix = `${req.user.id}/wardrobe/${itemId}/`;
+    if (
+      !imagePath.startsWith(expectedPrefix) ||
+      !thumbnailPath.startsWith(expectedPrefix)
+    ) {
+      return res.status(403).json({ error: "Invalid storage path ownership." });
+    }
+
+    const processingStatus =
+      req.body?.processing_status === "original" ? "original" : "processed";
+
+    const record = {
+      id: itemId,
+      user_id: req.user.id,
+      name: cleanOptionalText(req.body?.name),
+      category: rawCategory,
+      subcategory: cleanOptionalText(req.body?.subcategory),
+      color: cleanOptionalText(req.body?.color),
+      swatch_hex: cleanOptionalText(req.body?.swatch_hex),
+      pattern: cleanOptionalText(req.body?.pattern),
+      style: cleanOptionalText(req.body?.style),
+      occasion: parseOccasion(req.body?.occasion),
+      brand: cleanOptionalText(req.body?.brand),
+      season: cleanOptionalText(req.body?.season),
+      notes: cleanOptionalText(req.body?.notes),
+      image_path: imagePath,
+      thumbnail_path: thumbnailPath,
+      image_mime_type: "image/webp",
+      processing_status: processingStatus,
+    };
+
+    const hydrated = await insertWardrobeRecord(client, req.user.id, record);
+    return res.status(201).json({ item: hydrated });
+  } catch (err) {
+    console.error("Commit wardrobe item error:", err);
+    return res.status(500).json({
+      error: "Unable to save this item right now. Please try again.",
+    });
+  }
+}
+
 export async function createWardrobeItem(req, res) {
   const client = createUserSupabaseClient(req.accessToken);
   const uploadedPaths = [];
 
   try {
     const originalFile = req.files?.image?.[0];
+    const thumbnailFile = req.files?.thumbnail?.[0];
 
     if (!originalFile) {
       return res.status(400).json({ error: "Garment image file is required." });
@@ -491,6 +658,9 @@ export async function createWardrobeItem(req, res) {
 
     try {
       await validateImageSignature(originalFile.buffer);
+      if (thumbnailFile) {
+        await validateImageSignature(thumbnailFile.buffer);
+      }
     } catch (valErr) {
       return res.status(400).json({
         error:
@@ -500,10 +670,23 @@ export async function createWardrobeItem(req, res) {
       });
     }
 
-    const standardized = await standardizeGarmentImage(
-      originalFile.buffer,
-      rawCategory,
-    );
+    // If the browser already standardized & stripped EXIF into WebP + thumbnail, skip Sharp on the server
+    let finalOriginalBuffer;
+    let finalThumbnailBuffer;
+    let imageMimeType = "image/webp";
+
+    if (thumbnailFile) {
+      finalOriginalBuffer = originalFile.buffer;
+      finalThumbnailBuffer = thumbnailFile.buffer;
+      imageMimeType = originalFile.mimetype || "image/webp";
+    } else {
+      const standardized = await standardizeGarmentImage(
+        originalFile.buffer,
+        rawCategory,
+      );
+      finalOriginalBuffer = standardized.originalWebp;
+      finalThumbnailBuffer = standardized.thumbnailWebp;
+    }
 
     const itemId = crypto.randomUUID();
     const imagePath = `${req.user.id}/wardrobe/${itemId}/original.webp`;
@@ -511,8 +694,8 @@ export async function createWardrobeItem(req, res) {
 
     const { error: origUploadErr } = await client.storage
       .from(BUCKET_NAME)
-      .upload(imagePath, standardized.originalWebp, {
-        contentType: "image/webp",
+      .upload(imagePath, finalOriginalBuffer, {
+        contentType: imageMimeType,
         cacheControl: "31536000",
         upsert: false,
       });
@@ -527,7 +710,7 @@ export async function createWardrobeItem(req, res) {
 
     const { error: thumbUploadErr } = await client.storage
       .from(BUCKET_NAME)
-      .upload(thumbnailPath, standardized.thumbnailWebp, {
+      .upload(thumbnailPath, finalThumbnailBuffer, {
         contentType: "image/webp",
         cacheControl: "31536000",
         upsert: false,
@@ -561,35 +744,15 @@ export async function createWardrobeItem(req, res) {
       notes: cleanOptionalText(req.body?.notes),
       image_path: imagePath,
       thumbnail_path: thumbnailPath,
-      image_mime_type: "image/webp",
+      image_mime_type: imageMimeType,
       processing_status: processingStatus,
     };
 
-    let { data: inserted, error: insertError } = await client
-      .from("wardrobe_items")
-      .insert(record)
-      .select("*")
-      .single();
-
-    // Backwards-compatible retry if processing_status column hasn't been added yet
-    if (
-      insertError &&
-      String(insertError.message || "")
-        .toLowerCase()
-        .includes("processing_status")
-    ) {
-      const { processing_status: _ignored, ...fallbackRecord } = record;
-      void _ignored;
-      ({ data: inserted, error: insertError } = await client
-        .from("wardrobe_items")
-        .insert(fallbackRecord)
-        .select("*")
-        .single());
-    }
-
-    if (insertError) {
+    try {
+      const hydrated = await insertWardrobeRecord(client, req.user.id, record);
+      return res.status(201).json({ item: hydrated });
+    } catch (insertError) {
       console.error("Database insert error:", insertError);
-      // Roll back orphaned storage files if DB insert fails
       if (uploadedPaths.length > 0) {
         await client.storage.from(BUCKET_NAME).remove(uploadedPaths);
       }
@@ -597,10 +760,6 @@ export async function createWardrobeItem(req, res) {
         error: "Unable to save this item right now. Please try again.",
       });
     }
-
-    await cacheService.delByPrefix(`wardrobe:user:${req.user.id}:`);
-    const [hydrated] = await attachSignedUrls(client, [inserted]);
-    return res.status(201).json({ item: hydrated });
   } catch (err) {
     console.error("Create wardrobe item exception:", err);
     if (uploadedPaths.length > 0) {

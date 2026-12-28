@@ -3,8 +3,16 @@ import {
   fetchFavoritesApi,
   removeFavoriteApi,
 } from "@/lib/api";
+import { createClientResourceCache } from "@/lib/clientCache";
 
 const AUTH_STORAGE_KEY = "aureva-auth-session";
+
+const favoritesClientCache = createClientResourceCache<string[]>({
+  namespace: "favorites",
+  staleTimeMs: 3 * 60 * 1000,
+  gcTimeMs: 20 * 60 * 1000,
+  persist: true,
+});
 
 export interface FavoritesLoadResult {
   ids: Set<string>;
@@ -34,16 +42,25 @@ function getStoredAccessToken(): string | null {
 export async function fetchUserFavorites(
   userId: string,
 ): Promise<FavoritesLoadResult> {
-  void userId;
   const token = getStoredAccessToken();
-  if (!token) {
+  if (!token || !userId) {
     return { ids: new Set(), error: null };
   }
 
   try {
-    const { ids } = await fetchFavoritesApi(token);
-    return { ids: new Set(ids), error: null };
+    const entry = await favoritesClientCache.getOrFetch({
+      scope: userId,
+      fetcher: async () => {
+        const { ids } = await fetchFavoritesApi(token);
+        return { data: ids };
+      },
+    });
+    return { ids: new Set(entry.data), error: null };
   } catch (err) {
+    const fallback = favoritesClientCache.getSync(userId);
+    if (fallback) {
+      return { ids: new Set(fallback), error: null };
+    }
     return {
       ids: new Set(),
       error:
@@ -56,7 +73,6 @@ export async function addUserFavorite(
   userId: string,
   itemId: string,
 ): Promise<FavoritesMutateResult> {
-  void userId;
   const token = getStoredAccessToken();
   if (!token) {
     return { error: "Your session has expired. Please sign in again." };
@@ -64,6 +80,7 @@ export async function addUserFavorite(
 
   try {
     await addFavoriteApi(token, itemId);
+    if (userId) favoritesClientCache.invalidate(userId);
     return { error: null };
   } catch (err) {
     return {
@@ -77,7 +94,6 @@ export async function removeUserFavorite(
   userId: string,
   itemId: string,
 ): Promise<FavoritesMutateResult> {
-  void userId;
   const token = getStoredAccessToken();
   if (!token) {
     return { error: "Your session has expired. Please sign in again." };
@@ -85,6 +101,7 @@ export async function removeUserFavorite(
 
   try {
     await removeFavoriteApi(token, itemId);
+    if (userId) favoritesClientCache.invalidate(userId);
     return { error: null };
   } catch (err) {
     return {

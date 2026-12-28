@@ -32,6 +32,8 @@ import {
 import {
   analyzeGarmentApi,
   analyzeGarmentBatchApi,
+  commitWardrobeItemApi,
+  createWardrobeUploadUrlsApi,
   uploadWardrobeItemApi,
   type ApiWardrobeItem,
   type GeminiGarmentAnalysis,
@@ -48,6 +50,7 @@ import {
 } from "@/lib/garmentExtractor";
 import {
   preResizeForProcessing,
+  standardizeGarmentInBrowser,
   validateImageFile,
   validateImageForProcessing,
 } from "@/lib/imageProcessor";
@@ -816,36 +819,93 @@ export function AddItemsModal({
               : item.processedBlob;
 
           updateDraft(item.id, { status: "uploading", error: undefined });
-          const formData = new FormData();
-          formData.append("image", uploadBlob, "garment.png");
-          formData.append("category", item.category);
-          formData.append(
-            "processing_status",
+          const processingStatus =
             item.useOriginalFallback || !item.processedBlob
               ? "original"
-              : "processed",
-          );
-          if (item.name.trim()) formData.append("name", item.name.trim());
-          if (item.subcategory.trim()) {
-            formData.append("subcategory", item.subcategory.trim());
-          }
-          if (item.color.trim()) formData.append("color", item.color.trim());
-          if (item.swatchHex) formData.append("swatch_hex", item.swatchHex);
-          if (item.pattern.trim()) {
-            formData.append("pattern", item.pattern.trim());
-          }
-          if (item.style.trim()) formData.append("style", item.style.trim());
-          if (item.occasion.trim()) {
-            formData.append("occasion", item.occasion.trim());
-          }
-          if (item.brand.trim()) formData.append("brand", item.brand.trim());
-          if (item.season.trim()) formData.append("season", item.season.trim());
-          if (item.notes.trim()) formData.append("notes", item.notes.trim());
+              : "processed";
 
-          const { item: apiItem } = await uploadWardrobeItemApi(
-            accessToken,
-            formData,
-          );
+          // Perform final EXIF stripping, category canvas resizing, and thumbnail WebP generation in the browser
+          const { originalWebp, thumbnailWebp } =
+            await standardizeGarmentInBrowser(uploadBlob, item.category);
+
+          let apiItem: ApiWardrobeItem | null = null;
+
+          // Preferred path: presigned direct-to-Supabase Storage upload (0 image bytes touch Node.js)
+          try {
+            const urls = await createWardrobeUploadUrlsApi(
+              accessToken,
+              item.category,
+            );
+            const [origPut, thumbPut] = await Promise.all([
+              fetch(urls.imageUploadUrl, {
+                method: "PUT",
+                headers: {
+                  "Content-Type": "image/webp",
+                  "x-upsert": "false",
+                  "cache-control": "max-age=31536000",
+                },
+                body: originalWebp,
+              }),
+              fetch(urls.thumbnailUploadUrl, {
+                method: "PUT",
+                headers: {
+                  "Content-Type": "image/webp",
+                  "x-upsert": "false",
+                  "cache-control": "max-age=31536000",
+                },
+                body: thumbnailWebp,
+              }),
+            ]);
+
+            if (!origPut.ok || !thumbPut.ok) {
+              throw new Error("Direct storage upload failed.");
+            }
+
+            const committed = await commitWardrobeItemApi(accessToken, {
+              itemId: urls.itemId,
+              imagePath: urls.imagePath,
+              thumbnailPath: urls.thumbnailPath,
+              category: item.category,
+              processing_status: processingStatus,
+              name: item.name.trim() || null,
+              subcategory: item.subcategory.trim() || null,
+              color: item.color.trim() || null,
+              swatch_hex: item.swatchHex || null,
+              pattern: item.pattern.trim() || null,
+              style: item.style.trim() || null,
+              occasion: item.occasion.trim() || null,
+              brand: item.brand.trim() || null,
+              season: item.season.trim() || null,
+              notes: item.notes.trim() || null,
+            });
+            apiItem = committed.item;
+          } catch {
+            // Fallback path: stream pre-standardized WebPs through Node without running Sharp
+            const formData = new FormData();
+            formData.append("image", originalWebp, "garment.webp");
+            formData.append("thumbnail", thumbnailWebp, "thumbnail.webp");
+            formData.append("category", item.category);
+            formData.append("processing_status", processingStatus);
+            if (item.name.trim()) formData.append("name", item.name.trim());
+            if (item.subcategory.trim()) {
+              formData.append("subcategory", item.subcategory.trim());
+            }
+            if (item.color.trim()) formData.append("color", item.color.trim());
+            if (item.swatchHex) formData.append("swatch_hex", item.swatchHex);
+            if (item.pattern.trim()) {
+              formData.append("pattern", item.pattern.trim());
+            }
+            if (item.style.trim()) formData.append("style", item.style.trim());
+            if (item.occasion.trim()) {
+              formData.append("occasion", item.occasion.trim());
+            }
+            if (item.brand.trim()) formData.append("brand", item.brand.trim());
+            if (item.season.trim()) formData.append("season", item.season.trim());
+            if (item.notes.trim()) formData.append("notes", item.notes.trim());
+
+            const uploaded = await uploadWardrobeItemApi(accessToken, formData);
+            apiItem = uploaded.item;
+          }
           const mapped = mapApiItemToWardrobeItem(apiItem);
           savedResults.push(mapped);
           updateDraft(item.id, { status: "saved", error: undefined });

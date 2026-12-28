@@ -5,8 +5,9 @@ import helmet from "helmet";
 import cookieParser from "cookie-parser";
 import authRoutes from "./routes/authRoutes.js";
 import wardrobeRoutes from "./routes/wardrobeRoutes.js";
+import weatherRoutes from "./routes/weatherRoutes.js";
 import { RATE_LIMIT_TIERS } from "./middleware/rateLimitMiddleware.js";
-import { cacheService } from "./services/cacheService.js";
+import { cacheService, closeRedisClient } from "./services/cacheService.js";
 import { startKeepAliveService } from "./services/keepAliveService.js";
 
 const app = express();
@@ -60,11 +61,13 @@ app.use((req, res, next) => {
 
 // Lightweight health endpoints (exempt from auth & strict rate limits)
 const healthHandler = (_req, res) => {
+  const cacheBackend = cacheService.isRedisActive() ? "redis" : "memory";
   res.status(200).json({
     status: "ok",
     service: "aureva-backend",
     uptime: Math.round(process.uptime()),
-    cache: cacheService.isRedisActive() ? "redis" : "memory",
+    cache: cacheBackend,
+    cacheBackend,
     timestamp: new Date().toISOString(),
   });
 };
@@ -76,6 +79,7 @@ app.use("/api", RATE_LIMIT_TIERS.globalBaseline());
 
 app.use("/api/auth", authRoutes);
 app.use("/api/wardrobe", wardrobeRoutes);
+app.use("/api/weather", weatherRoutes);
 
 app.use((err, req, res, _next) => {
   const status = err?.statusCode || err?.status || 400;
@@ -87,10 +91,25 @@ app.use((err, req, res, _next) => {
 });
 
 if (process.env.NODE_ENV !== "test") {
-  app.listen(PORT, () => {
+  const server = app.listen(PORT, () => {
     console.log(`Aureva backend listening on http://localhost:${PORT}`);
     startKeepAliveService();
   });
+
+  const gracefulShutdown = async (signal) => {
+    console.log(`[server] ${signal} received, shutting down gracefully...`);
+    server.close(async () => {
+      await closeRedisClient();
+      process.exit(0);
+    });
+    setTimeout(async () => {
+      await closeRedisClient();
+      process.exit(0);
+    }, 5000).unref();
+  };
+
+  process.on("SIGINT", () => void gracefulShutdown("SIGINT"));
+  process.on("SIGTERM", () => void gracefulShutdown("SIGTERM"));
 }
 
 export { app };

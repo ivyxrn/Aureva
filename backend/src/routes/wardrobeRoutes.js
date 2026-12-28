@@ -4,8 +4,11 @@ import {
   addFavorite,
   analyzeWardrobeGarment,
   analyzeWardrobeGarmentBatch,
+  commitWardrobeItem,
   createWardrobeItem,
+  createWardrobeUploadUrls,
   deleteWardrobeItem,
+  getWardrobeMeta,
   listFavorites,
   listWardrobeItems,
   removeFavorite,
@@ -60,8 +63,20 @@ router.addRoute("post", "/validate-cutout", {
   handler: validateWardrobeCutout,
 });
 
+router.addRoute("get", "/meta", {
+  handler: getWardrobeMeta,
+});
+
 router.addRoute("get", "/items", {
   handler: listWardrobeItems,
+});
+
+router.addRoute("post", "/items/upload-urls", {
+  handler: createWardrobeUploadUrls,
+});
+
+router.addRoute("post", "/items/commit", {
+  handler: commitWardrobeItem,
 });
 
 router.addRoute("post", "/items", {

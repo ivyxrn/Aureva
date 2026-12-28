@@ -101,6 +101,7 @@ test("GET /health returns 200 with uptime, cache backend, and X-Request-Id", asy
   assert.equal(res.body.status, "ok");
   assert.equal(typeof res.body.uptime, "number");
   assert.ok(["memory", "redis"].includes(res.body.cache));
+  assert.ok(["memory", "redis"].includes(res.body.cacheBackend));
   assert.ok(typeof res.headers["x-request-id"] === "string");
 });
 
@@ -117,4 +118,30 @@ test("cacheService supports set, get, and delByPrefix", async () => {
   const afterPurgeB = await cacheService.get(`${prefix}b`);
   assert.equal(afterPurgeA, null);
   assert.equal(afterPurgeB, null);
+});
+
+test("GET /api/weather rejects missing city and coordinates with 400", async () => {
+  const res = await request(app).get("/api/weather");
+  assert.equal(res.status, 400);
+  assert.ok(typeof res.body.error === "string");
+});
+
+test("GET /api/weather serves cached city weather with X-Cache HIT", async () => {
+  const key = "weather:city:aureva-test-city";
+  const mockWeather = {
+    tempC: 28,
+    feelsLikeC: 30,
+    humidity: 60,
+    condition: "Clear sky",
+    icon: "clear",
+    locationName: "Aureva Test City",
+  };
+  await cacheService.set(key, mockWeather, 60);
+
+  const res = await request(app).get("/api/weather?city=Aureva-Test-City");
+  assert.equal(res.status, 200);
+  assert.equal(res.headers["x-cache"], "HIT");
+  assert.deepEqual(res.body, mockWeather);
+
+  await cacheService.del(key);
 });

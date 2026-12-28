@@ -279,6 +279,28 @@ export async function validateCutoutApi(
   };
 }
 
+export interface WardrobeMetaResponse {
+  latestUpdatedAt: string | null;
+  itemCount: number;
+}
+
+export async function fetchWardrobeMetaApi(
+  accessToken: string,
+): Promise<WardrobeMetaResponse> {
+  const response = await fetchWithAutoRefresh("/wardrobe/meta", accessToken, {
+    method: "GET",
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(
+      typeof data?.error === "string"
+        ? data.error
+        : `Request failed with status ${response.status}`,
+    );
+  }
+  return data as WardrobeMetaResponse;
+}
+
 export async function fetchWardrobeItemsApi(
   accessToken: string,
 ): Promise<{ items: ApiWardrobeItem[] }> {
@@ -294,6 +316,62 @@ export async function fetchWardrobeItemsApi(
     );
   }
   return data as { items: ApiWardrobeItem[] };
+}
+
+export interface DirectUploadUrlsResponse {
+  itemId: string;
+  imagePath: string;
+  thumbnailPath: string;
+  imageUploadUrl: string;
+  thumbnailUploadUrl: string;
+}
+
+export async function createWardrobeUploadUrlsApi(
+  accessToken: string,
+  category: string,
+): Promise<DirectUploadUrlsResponse> {
+  const response = await fetchWithAutoRefresh(
+    "/wardrobe/items/upload-urls",
+    accessToken,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ category }),
+    },
+  );
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(
+      typeof data?.error === "string"
+        ? data.error
+        : `Failed to initialize upload (${response.status})`,
+    );
+  }
+  return data as DirectUploadUrlsResponse;
+}
+
+export async function commitWardrobeItemApi(
+  accessToken: string,
+  payload: Record<string, unknown>,
+): Promise<{ item: ApiWardrobeItem }> {
+  const response = await fetchWithAutoRefresh(
+    "/wardrobe/items/commit",
+    accessToken,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+  );
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(
+      typeof data?.error === "string"
+        ? data.error
+        : `Failed to save item (${response.status})`,
+    );
+  }
+  return data as { item: ApiWardrobeItem };
 }
 
 export async function uploadWardrobeItemApi(

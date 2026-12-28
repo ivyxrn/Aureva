@@ -24,7 +24,12 @@ import { WardrobeCategoryIcon } from "@/components/wardrobe/WardrobeIcons";
 import { WardrobeProductCard } from "@/components/wardrobe/WardrobeProductCard";
 import { useClipReveal } from "@/components/transition/ClipRevealRouter";
 import { useAuth } from "@/context/AuthContext";
-import { deleteWardrobeItemApi, fetchWardrobeItemsApi } from "@/lib/api";
+import { deleteWardrobeItemApi } from "@/lib/api";
+import {
+  getCachedWardrobeSync,
+  invalidateWardrobeCache,
+  loadWardrobeWithCache,
+} from "@/lib/wardrobeCache";
 import { getUserDisplayName } from "@/lib/authDisplay";
 import {
   addUserFavorite,
@@ -312,29 +317,45 @@ export function WardrobePage() {
   const userId = user?.id ?? null;
   const username = getUserDisplayName(user);
 
-  const loadWardrobeItems = React.useCallback(async () => {
-    if (!accessToken) {
-      setItems([]);
-      setItemsLoading(false);
-      setItemsError(null);
-      return;
-    }
+  const loadWardrobeItems = React.useCallback(
+    async (forceRefresh = false) => {
+      if (!userId || !accessToken) {
+        setItems([]);
+        setItemsLoading(false);
+        setItemsError(null);
+        return;
+      }
 
-    setItemsLoading(true);
-    setItemsError(null);
-    try {
-      const { items: apiItems } = await fetchWardrobeItemsApi(accessToken);
-      setItems(apiItems.map(mapApiItemToWardrobeItem));
-    } catch (err) {
-      setItemsError(
-        err instanceof Error
-          ? err.message
-          : "Unable to load your wardrobe right now.",
-      );
-    } finally {
-      setItemsLoading(false);
-    }
-  }, [accessToken]);
+      const cached = !forceRefresh ? getCachedWardrobeSync(userId) : null;
+      if (cached) {
+        setItems(cached.map(mapApiItemToWardrobeItem));
+        setItemsLoading(false);
+      } else {
+        setItemsLoading(true);
+      }
+
+      setItemsError(null);
+      try {
+        const entry = await loadWardrobeWithCache({
+          userId,
+          accessToken,
+          forceRefresh,
+        });
+        setItems(entry.items.map(mapApiItemToWardrobeItem));
+      } catch (err) {
+        if (!cached) {
+          setItemsError(
+            err instanceof Error
+              ? err.message
+              : "Unable to load your wardrobe right now.",
+          );
+        }
+      } finally {
+        setItemsLoading(false);
+      }
+    },
+    [userId, accessToken],
+  );
 
   // Load authenticated user's wardrobe items & persisted favourites from Supabase
   React.useEffect(() => {
@@ -456,7 +477,11 @@ export function WardrobePage() {
       });
 
       if (accessToken) {
-        void deleteWardrobeItemApi(accessToken, id).catch((err) => {
+        void deleteWardrobeItemApi(accessToken, id)
+          .then(() => {
+            if (userId) invalidateWardrobeCache(userId);
+          })
+          .catch((err) => {
           if (deletedItemSnapshot) {
             setItems((prev) => [deletedItemSnapshot!, ...prev]);
           }
@@ -978,7 +1003,7 @@ export function WardrobePage() {
                 </p>
                 <button
                   type="button"
-                  onClick={() => void loadWardrobeItems()}
+                  onClick={() => void loadWardrobeItems(true)}
                   className="mt-5 rounded-full bg-[#535B3D] px-6 py-2.5 text-[12.5px] font-medium text-[#FBF7F0] transition-colors hover:bg-[#464D33]"
                 >
                   Try Again
@@ -1290,6 +1315,7 @@ export function WardrobePage() {
         }
         onClose={() => setAddModalOpen(false)}
         onItemsSaved={(savedItems) => {
+          if (userId) invalidateWardrobeCache(userId);
           setItems((prev) => [...savedItems, ...prev]);
         }}
       />

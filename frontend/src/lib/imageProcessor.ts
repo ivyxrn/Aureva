@@ -397,3 +397,91 @@ export async function preResizeForProcessing(
     loaded.cleanup();
   }
 }
+
+const CATEGORY_CANVAS_MAP: Record<string, { width: number; height: number }> = {
+  tops: { width: 512, height: 512 },
+  jackets: { width: 512, height: 512 },
+  bottoms: { width: 512, height: 640 },
+  dresses: { width: 512, height: 640 },
+  shoes: { width: 512, height: 320 },
+  accessories: { width: 512, height: 512 },
+  other: { width: 512, height: 512 },
+};
+
+async function renderFitContainWebP(
+  source: CanvasImageSource,
+  srcWidth: number,
+  srcHeight: number,
+  targetWidth: number,
+  targetHeight: number,
+  quality: number,
+): Promise<Blob> {
+  const canvas = document.createElement("canvas");
+  canvas.width = targetWidth;
+  canvas.height = targetHeight;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) {
+    throw new Error("Canvas 2D context is unavailable.");
+  }
+  ctx.clearRect(0, 0, targetWidth, targetHeight);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+
+  const scale = Math.min(targetWidth / srcWidth, targetHeight / srcHeight);
+  const drawW = Math.max(1, Math.round(srcWidth * scale));
+  const drawH = Math.max(1, Math.round(srcHeight * scale));
+  const offsetX = Math.round((targetWidth - drawW) / 2);
+  const offsetY = Math.round((targetHeight - drawH) / 2);
+
+  ctx.drawImage(source, offsetX, offsetY, drawW, drawH);
+
+  return new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob(
+      (out) => {
+        if (out) resolve(out);
+        else reject(new Error("Browser WebP encoding failed."));
+      },
+      "image/webp",
+      quality,
+    );
+  });
+}
+
+/**
+ * Performs final EXIF stripping, category-canvas resizing, and WebP thumbnail
+ * generation in the browser so the Node.js server never runs Sharp on uploads.
+ */
+export async function standardizeGarmentInBrowser(
+  blob: Blob,
+  category: string,
+): Promise<{ originalWebp: Blob; thumbnailWebp: Blob }> {
+  const loaded = await loadImageSource(blob);
+  try {
+    const dim =
+      CATEGORY_CANVAS_MAP[category.trim().toLowerCase()] ||
+      CATEGORY_CANVAS_MAP.other;
+
+    const [originalWebp, thumbnailWebp] = await Promise.all([
+      renderFitContainWebP(
+        loaded.source,
+        loaded.width,
+        loaded.height,
+        dim.width,
+        dim.height,
+        0.86,
+      ),
+      renderFitContainWebP(
+        loaded.source,
+        loaded.width,
+        loaded.height,
+        320,
+        320,
+        0.8,
+      ),
+    ]);
+
+    return { originalWebp, thumbnailWebp };
+  } finally {
+    loaded.cleanup();
+  }
+}
